@@ -1,0 +1,25 @@
+{
+  "name": "@chatbot/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@chatbot/application": "workspace:*",
+    "@chatbot/contracts": "workspace:*",
+    "@chatbot/domain": "workspace:*",
+    "@chatbot/ports": "workspace:*",
+    "@chatbot/adapters-llm": "workspace:*",
+    "@chatbot/adapters-skills": "workspace:*",
+    "@chatbot/adapters-egress": "workspace:*",
+    "@chatbot/adapters-persistence": "workspace:*",
+    "@chatbot/adapters-queue": "workspace:*",
+    "@chatbot/adapters-crypto": "workspace:*",
+    "@chatbot/adapters-observability": "workspace:*"
+  }
+}

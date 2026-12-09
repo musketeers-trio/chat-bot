@@ -1,0 +1,16 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+*.log
+.DS_Store
+
+# Local environment. Only .env.example is tracked.
+.env
+.env.*
+!.env.example
+
+# Editor / tooling
+.idea/
+.vscode/
+.codegraph/

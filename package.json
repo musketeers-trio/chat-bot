@@ -1,0 +1,35 @@
+{
+  "name": "chatbot-platform",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Multi-tenant, API-first chatbot platform. Tenants bring their own LLM keys and register skills.",
+  "type": "module",
+  "packageManager": "pnpm@12.28.0",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "tsc --noEmit -p tsconfig.json && pnpm -r run typecheck",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "deps:check": "depcruise --config .dependency-cruiser.cjs packages apps",
+    "check": "pnpm lint && pnpm format:check && pnpm typecheck && pnpm deps:check && pnpm test",
+    "infra:up": "docker compose up -d --wait",
+    "infra:down": "docker compose down",
+    "infra:reset": "docker compose down -v",
+    "infra:logs": "docker compose logs -f"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "22.20.7",
+    "dependency-cruiser": "18.9.1",
+    "eslint": "10.16.0",
+    "prettier": "3.10.2",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0",
+    "vitest": "5.1.2"
+  }
+}
