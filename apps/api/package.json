@@ -9,7 +9,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "start": "tsx src/main.ts",
-    "db:migrate": "tsx src/migrate.ts"
+    "db:migrate": "tsx src/migrate.ts",
+    "start:standalone": "tsx src/migrate.ts && tsx src/main.ts"
   },
   "dependencies": {
     "@chatbot/application": "workspace:*",
@@ -25,7 +26,8 @@
     "@chatbot/adapters-observability": "workspace:*",
     "fastify": "5.12.8",
     "ioredis": "6.1.1",
-    "pg": "8.23.1"
+    "pg": "8.23.1",
+    "tsx": "4.23.15"
   },
   "devDependencies": {
     "@types/pg": "8.23.1",

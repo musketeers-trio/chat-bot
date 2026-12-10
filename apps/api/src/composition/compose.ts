@@ -1,5 +1,5 @@
-import { PostgresPersistence, RedisEventBus, pgPool } from "@chatbot/adapters-persistence";
 import { createLogger } from "@chatbot/adapters-observability";
+import { PostgresPersistence, RedisEventBus, pgPool } from "@chatbot/adapters-persistence";
 import { BullRunQueue } from "@chatbot/adapters-queue";
 import { asInstant } from "@chatbot/domain";
 import { Redis } from "ioredis";
@@ -8,15 +8,58 @@ import pg from "pg";
 
 import { buildApp, type ApiDeps } from "../app";
 import type { ApiRuntimeConfig } from "../config";
+import { createStandalone, llmFor } from "./standalone";
 
 export interface ComposedApi {
   listen(): Promise<string>;
-  /** Stops accepting requests, then closes Postgres and Redis. */
+  /** Stops accepting requests, then closes Postgres (and Redis in `api` mode). */
   stop(): Promise<void>;
 }
 
-/** The only place adapters are wired for the API process. It only enqueues: it never runs a model. */
+const clock = { now: () => asInstant(Date.now()) };
+const ids = { next: () => randomUUID() };
+
+/** The only place adapters are wired for this process. */
 export function composeApi(config: ApiRuntimeConfig): ComposedApi {
+  return config.mode === "standalone" ? composeStandalone(config) : composeApiOnly(config);
+}
+
+const apiConfig = (config: ApiRuntimeConfig) => ({
+  apiKey: config.apiKey,
+  tenantId: config.tenantId,
+  botVersionId: config.botVersionId,
+  corsOrigins: config.corsOrigins,
+  sseHeartbeatMs: config.sseHeartbeatMs,
+});
+
+/** One process, no Redis: the HTTP API and the run loop together (see `createStandalone`). */
+function composeStandalone(config: ApiRuntimeConfig): ComposedApi {
+  if (config.llm === undefined) throw new Error("standalone mode needs the model settings");
+  const logger = createLogger({ level: config.logLevel });
+  const pool = new pg.Pool({ connectionString: config.databaseUrl });
+  const { provider, model } = llmFor(config.llm);
+  const runtime = createStandalone({
+    persistence: new PostgresPersistence(pgPool(pool)),
+    llm: provider,
+    model,
+    systemPrompt: config.systemPrompt,
+    clock,
+    ids,
+    logger,
+    config: apiConfig(config),
+  });
+  return {
+    listen: () => runtime.app.listen({ host: config.host, port: config.port }),
+    stop: async () => {
+      await runtime.stop();
+      await pool.end();
+    },
+  };
+}
+
+/** HTTP API only. It enqueues; a separate worker process runs the model. */
+function composeApiOnly(config: ApiRuntimeConfig): ComposedApi {
+  if (config.redisUrl === undefined) throw new Error("api mode needs REDIS_URL");
   const logger = createLogger({ level: config.logLevel });
   const pool = new pg.Pool({ connectionString: config.databaseUrl });
   const redis = new Redis(config.redisUrl);
@@ -26,16 +69,10 @@ export function composeApi(config: ApiRuntimeConfig): ComposedApi {
     persistence: new PostgresPersistence(pgPool(pool)),
     queue,
     events: new RedisEventBus(redis),
-    clock: { now: () => asInstant(Date.now()) },
-    ids: { next: () => randomUUID() },
+    clock,
+    ids,
     logger,
-    config: {
-      apiKey: config.apiKey,
-      tenantId: config.tenantId,
-      botVersionId: config.botVersionId,
-      corsOrigins: config.corsOrigins,
-      sseHeartbeatMs: config.sseHeartbeatMs,
-    },
+    config: apiConfig(config),
   };
   const app = buildApp(deps);
 
