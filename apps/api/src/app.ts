@@ -182,7 +182,7 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
       typeof sent === "string" && UUID.test(sent) && deps.console !== undefined
         ? await deps.console.store.findUserById(sent)
         : undefined;
-    if (user === undefined) {
+    if (user === undefined || user.disabledAt !== undefined) {
       throw new ApiError(domainError("UNAUTHENTICATED", "Sign in to continue", "tenant"));
     }
     return user.id;
@@ -275,6 +275,15 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
       r.conversations.rename(conversation.id, title.trim()),
     );
     return envelope(request, { id: conversation.id, title: title.trim() });
+  });
+
+  // Permanent: the owner asked for it. A run still in progress for the thread ends in an error.
+  app.delete(`${PREFIX}/conversations/:id`, async (request) => {
+    const conversation = await ownedConversation(request, idParam(request, "Conversation"));
+    await deps.persistence.withTenant(config.tenantId, (r) =>
+      r.conversations.delete(conversation.id),
+    );
+    return envelope(request, { id: conversation.id, deleted: true });
   });
 
   app.get(`${PREFIX}/conversations/:id/messages`, async (request) => {

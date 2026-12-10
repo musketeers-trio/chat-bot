@@ -52,6 +52,8 @@ export interface UserRecord {
   /** Absent for the platform team. */
   readonly companyId?: string;
   readonly createdAt: number;
+  /** Set when the platform team turned the account off. It cannot sign in or call the API. */
+  readonly disabledAt?: number;
 }
 
 export interface ApiKeyRecord {
@@ -84,6 +86,10 @@ export interface ConsoleStore {
   /** Case-insensitive. */
   findUserByEmail(email: string): Promise<UserRecord | undefined>;
   findUserById(id: string): Promise<UserRecord | undefined>;
+  /** Every account, newest first. */
+  listUsers(): Promise<readonly UserRecord[]>;
+  /** Changes the password hash and the disabled flag of an existing account. */
+  updateUser(user: UserRecord): Promise<void>;
 
   listCompanies(): Promise<readonly CompanyRecord[]>;
   getCompany(id: string): Promise<CompanyRecord | undefined>;

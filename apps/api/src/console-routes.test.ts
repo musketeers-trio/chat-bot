@@ -442,3 +442,189 @@ describe("conversations belong to their user", () => {
     expect((await call("GET", `/conversations/${id}/messages`)).status).toBe(200);
   });
 });
+
+describe("deleting a conversation", () => {
+  it("lets only the owner delete it, for good, and leaves their other threads", async () => {
+    const { call, register } = await setup();
+    const ana = await register("Acme", "ana@acme.co");
+    const leo = await register("Nubex", "leo@nubex.io");
+    const gone = (await call("POST", "/conversations", { user: ana.userId })).json.data
+      .id as string;
+    const kept = (await call("POST", "/conversations", { user: ana.userId })).json.data
+      .id as string;
+    await call("POST", `/conversations/${gone}/messages`, {
+      user: ana.userId,
+      body: { text: "hola" },
+    });
+
+    for (const who of [leo.userId, undefined]) {
+      const r = await call(
+        "DELETE",
+        `/conversations/${gone}`,
+        who === undefined ? {} : { user: who },
+      );
+      expect(r.status).toBe(404);
+    }
+    expect(
+      (await call("GET", `/conversations/${gone}/messages`, { user: ana.userId })).status,
+    ).toBe(200);
+
+    const done = await call("DELETE", `/conversations/${gone}`, { user: ana.userId });
+    expect([done.status, done.json.data]).toEqual([200, { id: gone, deleted: true }]);
+    expect(
+      (await call("GET", `/conversations/${gone}/messages`, { user: ana.userId })).status,
+    ).toBe(404);
+    expect((await call("DELETE", `/conversations/${gone}`, { user: ana.userId })).status).toBe(404);
+    const list = await call("GET", "/conversations", { user: ana.userId });
+    expect((list.json.data as { id: string }[]).map((c) => c.id)).toEqual([kept]);
+  });
+});
+
+describe("user management over HTTP", () => {
+  it("lists accounts for the platform team only, without ever exposing a password hash", async () => {
+    const { call, register, rootId } = await setup();
+    const ana = await register("Acme", "ana@acme.co");
+    const list = await call("GET", "/users", { user: rootId });
+    expect(list.status).toBe(200);
+    expect(list.json.data).toHaveLength(2);
+    expect(list.json.data).toContainEqual(
+      expect.objectContaining({
+        email: "ana@acme.co",
+        role: "company",
+        company_name: "Acme",
+        disabled: false,
+      }),
+    );
+    expect(JSON.stringify(list.json)).not.toMatch(/password|hash/i);
+    expect((await call("GET", "/users", { user: ana.userId })).status).toBe(404);
+    expect((await call("GET", "/users")).status).toBe(401);
+  });
+
+  it("creates a platform account that can then sign in, and refuses a company user doing it", async () => {
+    const { call, register, rootId } = await setup();
+    const ana = await register("Acme", "ana@acme.co");
+    const made = await call("POST", "/users", {
+      user: rootId,
+      body: { email: "second@musk.ai", password: "password-9" },
+    });
+    expect([made.status, made.json.data.role, made.json.data.company_id]).toEqual([
+      201,
+      "super",
+      null,
+    ]);
+    expect(
+      (
+        await call("POST", "/auth/login", {
+          body: { email: "second@musk.ai", password: "password-9" },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await call("POST", "/users", {
+          user: rootId,
+          body: { email: "second@musk.ai", password: "password-9" },
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await call("POST", "/users", {
+          user: rootId,
+          body: { email: "x@musk.ai", password: "short" },
+        })
+      ).status,
+    ).toBe(422);
+    expect(
+      (
+        await call("POST", "/users", {
+          user: ana.userId,
+          body: { email: "evil@acme.co", password: "password-9" },
+        })
+      ).status,
+    ).toBe(404);
+  });
+
+  it("turning an account off blocks it at once: login and every call with its old session", async () => {
+    const { call, register, rootId } = await setup();
+    const ana = await register("Acme", "ana@acme.co");
+    expect((await call("GET", "/me", { user: ana.userId })).status).toBe(200);
+    const convId = (await call("POST", "/conversations", { user: ana.userId })).json.data
+      .id as string;
+
+    const off = await call("POST", `/users/${ana.userId}/disable`, { user: rootId });
+    expect([off.status, off.json.data.disabled]).toEqual([200, true]);
+    expect((await call("GET", "/me", { user: ana.userId })).status).toBe(401);
+    expect(
+      (await call("GET", `/conversations/${convId}/messages`, { user: ana.userId })).status,
+    ).toBe(401);
+    const login = await call("POST", "/auth/login", {
+      body: { email: "ana@acme.co", password: "password-1" },
+    });
+    expect([login.status, login.json.error?.message]).toEqual([
+      401,
+      "Correo o contraseña incorrectos.",
+    ]);
+
+    expect(
+      (await call("POST", `/users/${ana.userId}/enable`, { user: rootId })).json.data.disabled,
+    ).toBe(false);
+    expect((await call("GET", "/me", { user: ana.userId })).status).toBe(200);
+  });
+
+  it("refuses to turn off your own account or the last active platform account", async () => {
+    const { call, rootId } = await setup();
+    const self = await call("POST", `/users/${rootId}/disable`, { user: rootId });
+    expect(self.status).toBe(422);
+  });
+
+  it("resets a password for the platform team and changes one's own with the current one", async () => {
+    const { call, register, rootId } = await setup();
+    const ana = await register("Acme", "ana@acme.co");
+    expect(
+      (
+        await call("POST", `/users/${ana.userId}/password`, {
+          user: ana.userId,
+          body: { password: "hijacked-pass" },
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await call("POST", `/users/${ana.userId}/password`, {
+          user: rootId,
+          body: { password: "reset-by-team-1" },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await call("POST", "/auth/login", {
+          body: { email: "ana@acme.co", password: "reset-by-team-1" },
+        })
+      ).status,
+    ).toBe(200);
+
+    const wrong = await call("POST", "/me/password", {
+      user: ana.userId,
+      body: { current_password: "nope-nope-1", new_password: "mine-now-12345" },
+    });
+    expect(wrong.status).toBe(422);
+    const ok = await call("POST", "/me/password", {
+      user: ana.userId,
+      body: { current_password: "reset-by-team-1", new_password: "mine-now-12345" },
+    });
+    expect([ok.status, ok.json.data]).toEqual([200, { changed: true }]);
+    expect(
+      (
+        await call("POST", "/auth/login", {
+          body: { email: "ana@acme.co", password: "mine-now-12345" },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (await call("POST", "/me/password", { body: { current_password: "x", new_password: "y" } }))
+        .status,
+    ).toBe(401);
+  });
+});

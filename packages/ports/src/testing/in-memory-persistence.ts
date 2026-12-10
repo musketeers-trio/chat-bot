@@ -94,6 +94,16 @@ export class InMemoryPersistence implements Persistence {
             })
             .sort((a, b) => b.updatedAt - a.updatedAt),
         ),
+      delete: (id) => {
+        for (const run of [...data.runs.values()]) {
+          if (run.conversationId !== id) continue;
+          data.steps.delete(run.id);
+          data.runs.delete(run.id);
+        }
+        data.items.delete(id);
+        data.conversations.delete(id);
+        return Promise.resolve();
+      },
       rename: (id, title) => {
         const found = data.conversations.get(id);
         if (found !== undefined) data.conversations.set(id, { ...found, title });

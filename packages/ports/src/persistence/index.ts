@@ -28,6 +28,11 @@ export interface ConversationRepository {
   /** The user's threads, most recently active first. */
   listByUser(userId: string): Promise<readonly ConversationSummary[]>;
   rename(id: ConversationId, title: string): Promise<void>;
+  /**
+   * Removes the conversation with everything that belongs to it: items, runs and steps. It is
+   * permanent. A no-op for an unknown id.
+   */
+  delete(id: ConversationId): Promise<void>;
 }
 
 export interface ItemRepository {

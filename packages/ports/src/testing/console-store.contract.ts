@@ -98,6 +98,34 @@ export function consoleStoreContract(
       expect(await store.createUser(staff)).toBe("email_taken");
     });
 
+    it("lists every account newest first and keeps password and disabled state on update", async () => {
+      const store = await open();
+      await store.createCompanyAccount(company(), user());
+      const staff: UserRecord = {
+        id: "00000000-0000-4000-8000-0000000000a9",
+        email: "root@musk.ai",
+        passwordHash: "hash-9",
+        role: "super",
+        createdAt: 5_000,
+      };
+      await store.createUser(staff);
+      expect((await store.listUsers()).map((u) => u.email)).toEqual([
+        "root@musk.ai",
+        "ana@acme.co",
+      ]);
+
+      await store.updateUser({ ...staff, passwordHash: "hash-new", disabledAt: 7_000 });
+      const changed = await store.findUserById(staff.id);
+      expect([changed?.passwordHash, changed?.disabledAt]).toEqual(["hash-new", 7_000]);
+      expect(changed?.email).toBe("root@musk.ai");
+
+      await store.updateUser({ ...staff, passwordHash: "hash-new" });
+      expect((await store.findUserById(staff.id))?.disabledAt).toBeUndefined();
+      // An unknown id changes nothing.
+      await store.updateUser({ ...staff, id: "00000000-0000-4000-8000-0000000000ff" });
+      expect(await store.listUsers()).toHaveLength(2);
+    });
+
     it("returns undefined for unknown users, companies and keys", async () => {
       const store = await open();
       expect(await store.findUserByEmail("nobody@x.co")).toBeUndefined();

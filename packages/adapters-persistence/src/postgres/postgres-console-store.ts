@@ -57,9 +57,11 @@ interface UserRow {
   role: UserRecord["role"];
   company_id: string | null;
   created_ms: string;
+  disabled_ms: string | null;
 }
 
-const USER_COLUMNS = `id, email, password_hash, role, company_id, ${MS("created_at")} AS created_ms`;
+const USER_COLUMNS = `id, email, password_hash, role, company_id, ${MS("created_at")} AS created_ms,
+  ${MS("disabled_at")} AS disabled_ms`;
 
 const toUser = (r: UserRow): UserRecord => ({
   id: r.id,
@@ -68,6 +70,7 @@ const toUser = (r: UserRow): UserRecord => ({
   role: r.role,
   ...(r.company_id === null ? {} : { companyId: r.company_id }),
   createdAt: Number(r.created_ms),
+  ...(r.disabled_ms === null ? {} : { disabledAt: Number(r.disabled_ms) }),
 });
 
 interface KeyRow {
@@ -155,6 +158,20 @@ export class PostgresConsoleStore implements ConsoleStore {
       [id],
     );
     return rows[0] === undefined ? undefined : toUser(rows[0]);
+  }
+
+  async listUsers(): Promise<readonly UserRecord[]> {
+    const { rows } = await this.pool.query<UserRow>(
+      `SELECT ${USER_COLUMNS} FROM users ORDER BY created_at DESC`,
+    );
+    return rows.map(toUser);
+  }
+
+  async updateUser(user: UserRecord): Promise<void> {
+    await this.pool.query(
+      `UPDATE users SET password_hash = $2, disabled_at = ${TS("$3")} WHERE id = $1`,
+      [user.id, user.passwordHash, user.disabledAt ?? null],
+    );
   }
 
   async listCompanies(): Promise<readonly CompanyRecord[]> {
