@@ -6,7 +6,18 @@ export interface ApiRuntimeConfig {
   readonly host: string;
   readonly port: number;
   readonly databaseUrl: string;
-  readonly redisUrl: string;
+  /**
+   * `api`: only the HTTP API; a separate worker process runs the runs (Redis queue and events).
+   * `standalone`: one process does both, with an in-memory queue and event bus (no Redis).
+   */
+  readonly mode: "api" | "standalone";
+  /** Present in `api` mode only. */
+  readonly redisUrl?: string;
+  /** Present in `standalone` mode only. */
+  readonly llm?:
+    | { readonly provider: "fake" }
+    | { readonly provider: "gemini"; readonly apiKey: string; readonly model: string };
+  readonly systemPrompt: string;
   /** MVP: one shared secret the front sends as `Authorization: Bearer <key>`. */
   readonly apiKey: string;
   /** Browser origins allowed to call the API. `*` is allowed outside production only. */
@@ -65,7 +76,13 @@ export function loadConfig(env: Env): ConfigResult {
   const logLevel = oneOf("LOG_LEVEL", ["debug", "info", "warn", "error"], "info");
   const port = integer("PORT", 3000, 1, 65_535);
   const databaseUrl = url("DATABASE_URL", ["postgres:", "postgresql:"]);
-  const redisUrl = url("REDIS_URL", ["redis:", "rediss:"]);
+  const mode = oneOf("RUN_MODE", ["api", "standalone"], "api");
+  const redisUrl = mode === "api" ? url("REDIS_URL", ["redis:", "rediss:"]) : undefined;
+  const provider = oneOf("LLM_PROVIDER", ["gemini", "fake"], "gemini");
+  const geminiKey = env["GEMINI_API_KEY"] ?? "";
+  if (mode === "standalone" && provider === "gemini" && geminiKey === "") {
+    errors.push("GEMINI_API_KEY is required when LLM_PROVIDER is gemini");
+  }
   const sseHeartbeatMs = integer("SSE_HEARTBEAT_MS", 15_000, 10, 120_000);
 
   const apiKey = env["API_KEY"] ?? "";
@@ -103,7 +120,23 @@ export function loadConfig(env: Env): ConfigResult {
       host: env["HOST"] ?? "0.0.0.0",
       port,
       databaseUrl,
-      redisUrl,
+      mode,
+      ...(redisUrl === undefined ? {} : { redisUrl }),
+      ...(mode === "standalone"
+        ? {
+            llm:
+              provider === "fake"
+                ? ({ provider: "fake" } as const)
+                : ({
+                    provider: "gemini",
+                    apiKey: geminiKey,
+                    model: env["GEMINI_MODEL"] ?? "gemini-2.5-flash",
+                  } as const),
+          }
+        : {}),
+      systemPrompt:
+        env["BOT_SYSTEM_PROMPT"] ??
+        "You are a helpful assistant. Answer briefly and in the user's language.",
       apiKey,
       corsOrigins,
       tenantId: asTenantId(tenantId),
