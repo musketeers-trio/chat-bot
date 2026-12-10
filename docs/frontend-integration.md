@@ -323,6 +323,18 @@ Roles: `company` (a company admin) and `super` (platform team). A resource outsi
 
 `rules`, `limits` and `byok` need the company to be `approved` (otherwise `422`). **BYOK today stores only the provider, the model and the last four characters of the key.** The key itself is not kept (it needs the key vault, F2), so chat answers still use the platform's model.
 
+### User management (platform team) and own password
+
+| Route                                 | Who     | Notes                                                                                                                                                             |
+| ------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /users`                          | `super` | Every account: `{ id, email, role, company_id, company_name, disabled, created_at }`. No hashes.                                                                  |
+| `POST /users`                         | `super` | Body `{ email, password }`. Creates a **platform team** account (`201`). Company accounts only come from sign-up.                                                 |
+| `POST /users/{id}/password`           | `super` | Body `{ password }`. Sets a new password for any account.                                                                                                         |
+| `POST /users/{id}/disable` / `enable` | `super` | A disabled account cannot sign in and every call with its session answers `401` at once. You cannot disable yourself or the last active platform account (`422`). |
+| `POST /me/password`                   | anyone  | Body `{ current_password, new_password }`. `422` with `details.fields` `current_password` or `new_password`.                                                      |
+
+Passwords are 8 to 128 characters. Every one of these writes a line in the activity log.
+
 ### Platform API keys (both roles)
 
 `GET /keys` (a company sees its own; staff may add `?company_id=`), `POST /keys` (body `{ label }`; staff also send `company_id`), `POST /keys/{id}/revoke`. The response to `POST /keys` is `{ key, secret }`: **the secret is shown once and cannot be read again** (only its SHA-256 is stored). Keys can only be created for `approved` companies.
@@ -334,7 +346,7 @@ Send `X-User-Id` on the chat routes and each thread is saved under that user:
 - `POST /conversations` stores the owner. `GET /conversations` lists the caller's threads, most recently active first: `{ id, title, status, created_at, updated_at }` (`401` without `X-User-Id`).
 - `PATCH /conversations/{id}` with `{ title }` (1 to 120 characters) renames it.
 - Messages, runs, events and cancel of a thread owned by someone else (or by anyone, when the caller sends no `X-User-Id`) answer **404**. Threads created without a user stay reachable without one, as before.
-- There is no delete yet: deleting belongs to the retention and erasure work (F9).
+- `DELETE /conversations/{id}` removes the thread with its messages, runs and steps, for good (`200` `{ id, deleted: true }`; `404` for anyone but the owner). A run still in progress for that thread ends in an error. Retention policies and bulk erasure belong to F9.
 
 ## 8. What the MVP does not have (yet)
 

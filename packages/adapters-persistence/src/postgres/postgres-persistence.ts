@@ -218,6 +218,23 @@ function repositoriesFor(tenantId: TenantId, sql: SqlClient): TenantRepositories
         updatedAt: asInstant(num(row.updated_ms)),
       }));
     },
+    delete: async (id) => {
+      // Children first: the foreign keys point from steps, runs and items up to the conversation.
+      await sql.query(
+        `DELETE FROM steps WHERE tenant_id = $1
+           AND run_id IN (SELECT id FROM runs WHERE tenant_id = $1 AND conversation_id = $2)`,
+        [tenantId, id],
+      );
+      await sql.query(`DELETE FROM runs WHERE tenant_id = $1 AND conversation_id = $2`, [
+        tenantId,
+        id,
+      ]);
+      await sql.query(`DELETE FROM items WHERE tenant_id = $1 AND conversation_id = $2`, [
+        tenantId,
+        id,
+      ]);
+      await sql.query(`DELETE FROM conversations WHERE tenant_id = $1 AND id = $2`, [tenantId, id]);
+    },
     rename: async (id, title) => {
       await sql.query(`UPDATE conversations SET title = $3 WHERE tenant_id = $1 AND id = $2`, [
         tenantId,

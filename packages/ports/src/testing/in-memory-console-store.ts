@@ -45,6 +45,15 @@ export class InMemoryConsoleStore implements ConsoleStore {
     return Promise.resolve(this.users.get(id));
   }
 
+  listUsers(): Promise<readonly UserRecord[]> {
+    return Promise.resolve([...this.users.values()].sort((a, b) => b.createdAt - a.createdAt));
+  }
+
+  updateUser(user: UserRecord): Promise<void> {
+    if (this.users.has(user.id)) this.users.set(user.id, user);
+    return Promise.resolve();
+  }
+
   listCompanies(): Promise<readonly CompanyRecord[]> {
     return Promise.resolve([...this.companies.values()].sort((a, b) => b.createdAt - a.createdAt));
   }

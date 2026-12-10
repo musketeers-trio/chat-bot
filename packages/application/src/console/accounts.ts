@@ -110,6 +110,8 @@ export async function login(
     return err(badCredentials());
   }
   if (!(await deps.hasher.verify(password, user.passwordHash))) return err(badCredentials());
+  // A turned-off account answers like a wrong password: it does not say the account exists.
+  if (user.disabledAt !== undefined) return err(badCredentials());
   const company =
     user.companyId === undefined ? undefined : await deps.store.getCompany(user.companyId);
   return ok(company === undefined ? { user } : { user, company });

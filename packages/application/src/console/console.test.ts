@@ -3,6 +3,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   acknowledgeNotice,
+  changeOwnPassword,
+  createStaff,
+  listUsers,
+  resetPassword,
+  setUserDisabled,
   approveCompany,
   createKey,
   createSuperUser,
@@ -392,5 +397,147 @@ describe("settings", () => {
     expect(await w.store.getSettings(w.leo.userId)).toBeUndefined();
     for (const bad of [null, "x", [1], { big: "x".repeat(20_000) }])
       expect((await saveSettings(w.deps, w.ana, bad)).ok).toBe(false);
+  });
+});
+
+describe("user management", () => {
+  it("only the platform team lists accounts, each with its company name", async () => {
+    const w = await world();
+    const r = await listUsers(w.deps, w.root);
+    expect(r.ok && r.value.map((x) => [x.user.email, x.companyName])).toEqual(
+      expect.arrayContaining([
+        ["ana@acme.co", "Acme"],
+        ["leo@nubex.io", "Nubex"],
+        ["root@musk.ai", undefined],
+      ]),
+    );
+    expect(r.ok && r.value).toHaveLength(3);
+    const denied = await listUsers(w.deps, w.ana);
+    expect(!denied.ok && denied.error.code).toBe("RESOURCE_NOT_FOUND");
+  });
+
+  it("creates platform accounts: logged, unique email, valid password, staff only", async () => {
+    const w = await world();
+    const made = await createStaff(w.deps, w.root, {
+      email: "second@musk.ai",
+      password: "password-9",
+    });
+    expect(made.ok && made.value).toMatchObject({ role: "super", email: "second@musk.ai" });
+    expect((await login(w.deps, { email: "second@musk.ai", password: "password-9" })).ok).toBe(
+      true,
+    );
+    expect((await w.store.listLog(3)).map((l) => l.text)).toContain(
+      "Creaste la cuenta del equipo second@musk.ai",
+    );
+    const dup = await createStaff(w.deps, w.root, {
+      email: "SECOND@musk.ai",
+      password: "password-9",
+    });
+    expect(!dup.ok && dup.error.code).toBe("CONFLICT");
+    const weak = await createStaff(w.deps, w.root, { email: "x@musk.ai", password: "short" });
+    expect(!weak.ok && weak.error.code).toBe("VALIDATION_FAILED");
+    const denied = await createStaff(w.deps, w.ana, {
+      email: "evil@acme.co",
+      password: "password-9",
+    });
+    expect(!denied.ok && denied.error.code).toBe("RESOURCE_NOT_FOUND");
+    expect(await w.store.findUserByEmail("evil@acme.co")).toBeUndefined();
+  });
+
+  it("resets any account's password: the new one works, the old one stops", async () => {
+    const w = await world();
+    const r = await resetPassword(w.deps, w.root, w.ana.userId, "brand-new-pass");
+    expect(r.ok).toBe(true);
+    expect((await login(w.deps, { email: "ana@acme.co", password: "brand-new-pass" })).ok).toBe(
+      true,
+    );
+    expect((await login(w.deps, { email: "ana@acme.co", password: "password-1" })).ok).toBe(false);
+    expect((await w.store.listLog(2)).map((l) => l.text)).toContain(
+      "Restableciste la contraseña de ana@acme.co",
+    );
+    const weak = await resetPassword(w.deps, w.root, w.ana.userId, "short");
+    expect(!weak.ok && weak.error.code).toBe("VALIDATION_FAILED");
+    const ghost = await resetPassword(
+      w.deps,
+      w.root,
+      "00000000-0000-4000-8000-0000000000ff",
+      "brand-new-pass",
+    );
+    expect(!ghost.ok && ghost.error.code).toBe("RESOURCE_NOT_FOUND");
+    const denied = await resetPassword(w.deps, w.leo, w.ana.userId, "hijacked-pass");
+    expect(!denied.ok && denied.error.code).toBe("RESOURCE_NOT_FOUND");
+    expect((await login(w.deps, { email: "ana@acme.co", password: "hijacked-pass" })).ok).toBe(
+      false,
+    );
+  });
+
+  it("turns accounts off and on; a disabled account cannot sign in and answers like a wrong password", async () => {
+    const w = await world();
+    const off = await setUserDisabled(w.deps, w.root, w.ana.userId, true);
+    expect(off.ok && off.value.disabledAt).toBeGreaterThan(0);
+    const blocked = await login(w.deps, { email: "ana@acme.co", password: "password-1" });
+    const wrong = await login(w.deps, { email: "ana@acme.co", password: "nope-nope-1" });
+    expect(blocked).toEqual(wrong);
+    const again = await setUserDisabled(w.deps, w.root, w.ana.userId, true);
+    expect(again.ok && again.value.disabledAt).toBe(off.ok ? off.value.disabledAt : -1);
+    const on = await setUserDisabled(w.deps, w.root, w.ana.userId, false);
+    expect(on.ok && on.value.disabledAt).toBeUndefined();
+    expect((await login(w.deps, { email: "ana@acme.co", password: "password-1" })).ok).toBe(true);
+    expect((await w.store.listLog(4)).map((l) => l.text)).toEqual(
+      expect.arrayContaining([
+        "Desactivaste la cuenta de ana@acme.co",
+        "Reactivaste la cuenta de ana@acme.co",
+      ]),
+    );
+    const denied = await setUserDisabled(w.deps, w.ana, w.leo.userId, true);
+    expect(!denied.ok && denied.error.code).toBe("RESOURCE_NOT_FOUND");
+  });
+
+  it("never locks the platform out: no self-disable and always one active platform account", async () => {
+    const w = await world();
+    const self = await setUserDisabled(w.deps, w.root, w.root.userId, true);
+    expect(!self.ok && self.error.code).toBe("VALIDATION_FAILED");
+    // A second platform account cannot turn off the only other one... until a third exists.
+    const second = await createStaff(w.deps, w.root, {
+      email: "second@musk.ai",
+      password: "password-9",
+    });
+    if (!second.ok) throw new Error("setup failed");
+    const secondActor = actorOf(second.value);
+    expect((await setUserDisabled(w.deps, secondActor, w.root.userId, true)).ok).toBe(true);
+    const last = await setUserDisabled(w.deps, secondActor, second.value.id, true);
+    expect(!last.ok && last.error.code).toBe("VALIDATION_FAILED");
+    const lastOther = await setUserDisabled(w.deps, w.root, second.value.id, true);
+    expect(!lastOther.ok).toBe(true);
+  });
+
+  it("lets a person change their own password only with the current one", async () => {
+    const w = await world();
+    const wrong = await changeOwnPassword(w.deps, w.ana, {
+      current: "not-it-1234",
+      next: "another-pass-1",
+    });
+    expect(!wrong.ok && wrong.error).toMatchObject({
+      code: "VALIDATION_FAILED",
+      details: { fields: ["current_password"] },
+    });
+    const short = await changeOwnPassword(w.deps, w.ana, { current: "password-1", next: "short" });
+    expect(!short.ok && short.error).toMatchObject({ details: { fields: ["new_password"] } });
+    const huge = await changeOwnPassword(w.deps, w.ana, {
+      current: "x".repeat(5_000),
+      next: "another-pass-1",
+    });
+    expect(huge.ok).toBe(false);
+    expect(
+      (await changeOwnPassword(w.deps, w.ana, { current: "password-1", next: "another-pass-1" }))
+        .ok,
+    ).toBe(true);
+    expect((await login(w.deps, { email: "ana@acme.co", password: "another-pass-1" })).ok).toBe(
+      true,
+    );
+    expect((await login(w.deps, { email: "ana@acme.co", password: "password-1" })).ok).toBe(false);
+    expect((await w.store.listLog(2)).map((l) => l.text)).toContain(
+      "ana@acme.co cambió su contraseña",
+    );
   });
 });

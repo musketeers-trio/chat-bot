@@ -98,6 +98,41 @@ export function persistenceContract(name: string, create: () => Promise<Persiste
         });
       }));
 
+    it("deletes a conversation with its items, runs and steps, and leaves the others and other tenants alone", () =>
+      withHarness(async (p) => {
+        const other = sampleConversation({ id: asConversationId(uuidFor("other-conv")) });
+        await p.withTenant(TENANT_A, async (r) => {
+          await r.conversations.create(sampleConversation());
+          await r.conversations.create(other);
+          await r.runs.create(sampleRun());
+          await r.steps.saveIfAbsent(sampleStep());
+          await r.items.append([
+            sampleUserItem("k", "bye"),
+            sampleUserItem("o", "stay", { conversationId: other.id }),
+          ]);
+        });
+        await p.withTenant(TENANT_B, async (r) => {
+          await r.conversations.create(sampleConversation({ tenantId: TENANT_B }));
+        });
+        await p.withTenant(TENANT_A, async (r) => {
+          await r.conversations.delete(CONV_1);
+          expect(await r.conversations.get(CONV_1)).toBeUndefined();
+          expect(await r.items.list(CONV_1)).toEqual([]);
+          expect(await r.runs.get(RUN_1)).toBeUndefined();
+          expect(await r.steps.list(RUN_1)).toEqual([]);
+          expect(await r.conversations.get(other.id)).toBeDefined();
+          expect(await r.items.list(other.id)).toHaveLength(1);
+          await r.conversations.delete(asConversationId(uuidFor("never-existed")));
+        });
+        await p.withTenant(TENANT_B, async (r) => {
+          expect(await r.conversations.get(CONV_1)).toBeDefined();
+          await r.conversations.delete(CONV_1);
+        });
+        await p.withTenant(TENANT_A, async (r) => {
+          expect(await r.conversations.get(other.id)).toBeDefined();
+        });
+      }));
+
     it("appends items in order with sequential positions starting at 1", () =>
       withHarness(async (p) => {
         await p.withTenant(TENANT_A, async (r) => {

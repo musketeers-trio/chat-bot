@@ -1,6 +1,8 @@
 import {
   acknowledgeNotice,
   approveCompany,
+  changeOwnPassword,
+  createStaff,
   createKey,
   getCompany,
   getOwnCompany,
@@ -8,17 +10,20 @@ import {
   listCompanies,
   listKeys,
   listLog,
+  listUsers,
   login,
   reactivateCompany,
   registerCompany,
   rejectCompany,
   removeByok,
+  resetPassword,
   resubmitCompany,
   revokeKey,
   saveByok,
   saveRules,
   saveSettings,
   setCap,
+  setUserDisabled,
   suspendCompany,
   type Actor,
   type ConsoleDeps,
@@ -27,7 +32,13 @@ import { domainError, type DomainError, type Result } from "@chatbot/domain";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 
 import { ApiError } from "./http/errors";
-import { toPublicCompany, toPublicKey, toPublicLog, toPublicUser } from "./http/public";
+import {
+  toPublicCompany,
+  toPublicKey,
+  toPublicLog,
+  toPublicUser,
+  toPublicUserRow,
+} from "./http/public";
 
 const PREFIX = "/api/v1";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -49,6 +60,8 @@ interface Body {
   readonly provider?: unknown;
   readonly model?: unknown;
   readonly secret?: unknown;
+  readonly current_password?: unknown;
+  readonly new_password?: unknown;
   readonly label?: unknown;
   readonly rpm?: unknown;
   readonly monthly_tokens?: unknown;
@@ -98,7 +111,8 @@ export function registerConsoleRoutes(
     const id = request.headers["x-user-id"];
     const user =
       typeof id === "string" && UUID.test(id) ? await deps.store.findUserById(id) : undefined;
-    if (user === undefined) {
+    // A turned-off account stops working at once, even with a session that is still valid.
+    if (user === undefined || user.disabledAt !== undefined) {
       throw new ApiError(domainError("UNAUTHENTICATED", "Sign in to continue", "tenant"));
     }
     return {
@@ -193,7 +207,48 @@ export function registerConsoleRoutes(
     });
   });
 
+  app.post(`${PREFIX}/me/password`, async (request) => {
+    const actor = await actorOf(request);
+    const b = bodyOf(request);
+    unwrap(
+      await changeOwnPassword(deps, actor, {
+        current: text(b.current_password),
+        next: text(b.new_password),
+      }),
+    );
+    return envelope(request, { changed: true });
+  });
+
   /* platform team */
+  app.get(`${PREFIX}/users`, async (request) =>
+    envelope(request, unwrap(await listUsers(deps, await actorOf(request))).map(toPublicUserRow)),
+  );
+  app.post(`${PREFIX}/users`, async (request, reply) => {
+    const actor = await actorOf(request);
+    const b = bodyOf(request);
+    const user = unwrap(
+      await createStaff(deps, actor, { email: text(b.email), password: text(b.password) }),
+    );
+    void reply.code(201);
+    return envelope(request, toPublicUserRow({ user }));
+  });
+  app.post(`${PREFIX}/users/:id/password`, async (request) => {
+    const actor = await actorOf(request);
+    const user = unwrap(
+      await resetPassword(deps, actor, idParam(request), text(bodyOf(request).password)),
+    );
+    return envelope(request, toPublicUserRow({ user }));
+  });
+  for (const [action, disabled] of [
+    ["disable", true],
+    ["enable", false],
+  ] as const) {
+    app.post(`${PREFIX}/users/:id/${action}`, async (request) => {
+      const actor = await actorOf(request);
+      const user = unwrap(await setUserDisabled(deps, actor, idParam(request), disabled));
+      return envelope(request, toPublicUserRow({ user }));
+    });
+  }
   app.get(`${PREFIX}/companies`, async (request) =>
     envelope(
       request,

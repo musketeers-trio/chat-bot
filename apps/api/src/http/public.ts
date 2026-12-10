@@ -130,6 +130,14 @@ export const toPublicCompany = (c: CompanyRecord) => ({
         },
 });
 
+/** A row of the platform team's user list. Never carries the password hash. */
+export const toPublicUserRow = (row: { user: UserRecord; companyName?: string }) => ({
+  ...toPublicUser(row.user),
+  company_name: row.companyName ?? null,
+  disabled: row.user.disabledAt !== undefined,
+  created_at: iso(row.user.createdAt),
+});
+
 /** Never carries the key hash. */
 export const toPublicKey = (k: ApiKeyRecord) => ({
   id: k.id,
