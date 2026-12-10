@@ -12,3 +12,5 @@ export * from "./llm-provider.contract";
 export * from "./persistence.contract";
 export * from "./recording-observability";
 export * from "./run-queue.contract";
+export * from "./console-store.contract";
+export * from "./in-memory-console-store";

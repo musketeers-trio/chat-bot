@@ -1,0 +1,127 @@
+// Accounts and console data: users, companies, platform API keys, the activity log and each
+// user's settings. These are platform-level records, not tenant rows (no tenant_id, no RLS).
+
+export type UserRole = "super" | "company";
+export type CompanyStatus = "pending" | "approved" | "rejected" | "suspended";
+export type ProviderName = "openai" | "anthropic" | "google";
+
+export interface Limits {
+  readonly rpm: number;
+  readonly monthlyTokens: number;
+}
+
+export interface Rules {
+  readonly onlyMyBusiness: boolean;
+  readonly noPrices: boolean;
+  readonly handoff: boolean;
+  readonly hidePersonalData: boolean;
+  readonly extra: string;
+}
+
+/** The provider the company chose. Only the last four characters of its key are ever kept here. */
+export interface ByokSummary {
+  readonly provider: ProviderName;
+  readonly model: string;
+  readonly last4: string;
+  readonly updatedAt: number;
+}
+
+export interface CompanyRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly domain: string;
+  readonly adminEmail: string;
+  readonly status: CompanyStatus;
+  readonly createdAt: number;
+  readonly decidedAt?: number;
+  readonly reason?: string;
+  /** What the company has not seen yet after a decision. */
+  readonly notice?: "approved" | "reactivated";
+  /** Ceiling set by the platform; the company can only choose lower values. */
+  readonly cap: Limits;
+  readonly limits: Limits;
+  readonly rules: Rules;
+  readonly byok: ByokSummary | null;
+}
+
+export interface UserRecord {
+  readonly id: string;
+  readonly email: string;
+  readonly passwordHash: string;
+  readonly role: UserRole;
+  /** Absent for the platform team. */
+  readonly companyId?: string;
+  readonly createdAt: number;
+}
+
+export interface ApiKeyRecord {
+  readonly id: string;
+  readonly companyId: string;
+  readonly label: string;
+  readonly prefix: string;
+  readonly last4: string;
+  /** SHA-256 of the secret. The secret itself is shown once and never stored. */
+  readonly keyHash: string;
+  readonly createdAt: number;
+  readonly createdBy: UserRole;
+  readonly revokedAt?: number;
+}
+
+export interface LogRecord {
+  readonly id: string;
+  readonly at: number;
+  readonly text: string;
+}
+
+export interface ConsoleStore {
+  /** Creates the company and its admin user in one transaction. */
+  createCompanyAccount(
+    company: CompanyRecord,
+    user: UserRecord,
+  ): Promise<"created" | "email_taken">;
+  /** For the platform team (no company). */
+  createUser(user: UserRecord): Promise<"created" | "email_taken">;
+  /** Case-insensitive. */
+  findUserByEmail(email: string): Promise<UserRecord | undefined>;
+  findUserById(id: string): Promise<UserRecord | undefined>;
+
+  listCompanies(): Promise<readonly CompanyRecord[]>;
+  getCompany(id: string): Promise<CompanyRecord | undefined>;
+  /** Replaces the stored company with the given one. */
+  saveCompany(company: CompanyRecord): Promise<void>;
+
+  listKeys(companyId?: string): Promise<readonly ApiKeyRecord[]>;
+  getKey(id: string): Promise<ApiKeyRecord | undefined>;
+  saveKey(key: ApiKeyRecord): Promise<void>;
+  /** Lookup by the hash of a presented secret. Revoked keys are returned too. */
+  findKeyByHash(keyHash: string): Promise<ApiKeyRecord | undefined>;
+
+  /** Append-only. */
+  appendLog(entry: LogRecord): Promise<void>;
+  /** Newest first. */
+  listLog(limit: number): Promise<readonly LogRecord[]>;
+
+  getSettings(userId: string): Promise<Record<string, unknown> | undefined>;
+  saveSettings(userId: string, settings: Record<string, unknown>): Promise<void>;
+}
+
+/** One-way password hashing. Implementations must compare in constant time. */
+export interface PasswordHasher {
+  hash(plain: string): Promise<string>;
+  verify(plain: string, stored: string): Promise<boolean>;
+}
+
+export interface MintedApiKey {
+  /** Shown once to whoever asked for the key. Never stored. */
+  readonly secret: string;
+  readonly prefix: string;
+  readonly last4: string;
+  /** SHA-256 of the secret, the only form that is kept. */
+  readonly keyHash: string;
+}
+
+/** Randomness and hashing for platform API keys (the application layer may not use either). */
+export interface ApiKeyMinter {
+  mint(): MintedApiKey;
+  hash(secret: string): string;
+}

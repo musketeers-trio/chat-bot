@@ -84,6 +84,21 @@ export class InMemoryPersistence implements Persistence {
         return Promise.resolve();
       },
       get: (id) => Promise.resolve(data.conversations.get(id)),
+      listByUser: (userId) =>
+        Promise.resolve(
+          [...data.conversations.values()]
+            .filter((c) => c.userId === userId)
+            .map((conversation) => {
+              const last = logOf(data, conversation.id).at(-1);
+              return { conversation, updatedAt: last?.createdAt ?? conversation.createdAt };
+            })
+            .sort((a, b) => b.updatedAt - a.updatedAt),
+        ),
+      rename: (id, title) => {
+        const found = data.conversations.get(id);
+        if (found !== undefined) data.conversations.set(id, { ...found, title });
+        return Promise.resolve();
+      },
     };
 
     const items: ItemRepository = {

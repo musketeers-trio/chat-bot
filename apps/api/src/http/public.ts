@@ -1,4 +1,5 @@
 import type { Item, Run, RunEvent } from "@chatbot/domain";
+import type { ApiKeyRecord, CompanyRecord, LogRecord, UserRecord } from "@chatbot/ports";
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 
@@ -88,3 +89,57 @@ export function toPublicEventData(event: RunEvent): unknown {
   );
   return snakeKeys(payload);
 }
+
+/* ---------- console (accounts, companies, keys) ---------- */
+
+/** Never carries the password hash. */
+export const toPublicUser = (user: UserRecord) => ({
+  id: user.id,
+  email: user.email,
+  role: user.role,
+  company_id: user.companyId ?? null,
+});
+
+export const toPublicCompany = (c: CompanyRecord) => ({
+  id: c.id,
+  name: c.name,
+  domain: c.domain,
+  admin_email: c.adminEmail,
+  status: c.status,
+  created_at: iso(c.createdAt),
+  decided_at: c.decidedAt === undefined ? null : iso(c.decidedAt),
+  reason: c.reason ?? null,
+  notice: c.notice ?? null,
+  cap: { rpm: c.cap.rpm, monthly_tokens: c.cap.monthlyTokens },
+  limits: { rpm: c.limits.rpm, monthly_tokens: c.limits.monthlyTokens },
+  rules: {
+    only_my_business: c.rules.onlyMyBusiness,
+    no_prices: c.rules.noPrices,
+    handoff: c.rules.handoff,
+    hide_personal_data: c.rules.hidePersonalData,
+    extra: c.rules.extra,
+  },
+  byok:
+    c.byok === null
+      ? null
+      : {
+          provider: c.byok.provider,
+          model: c.byok.model,
+          last4: c.byok.last4,
+          updated_at: iso(c.byok.updatedAt),
+        },
+});
+
+/** Never carries the key hash. */
+export const toPublicKey = (k: ApiKeyRecord) => ({
+  id: k.id,
+  company_id: k.companyId,
+  label: k.label,
+  prefix: k.prefix,
+  last4: k.last4,
+  created_at: iso(k.createdAt),
+  created_by: k.createdBy,
+  revoked_at: k.revokedAt === undefined ? null : iso(k.revokedAt),
+});
+
+export const toPublicLog = (l: LogRecord) => ({ id: l.id, at: iso(l.at), text: l.text });

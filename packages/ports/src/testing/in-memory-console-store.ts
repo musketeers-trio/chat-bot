@@ -1,0 +1,105 @@
+import type {
+  ApiKeyRecord,
+  CompanyRecord,
+  ConsoleStore,
+  LogRecord,
+  PasswordHasher,
+  UserRecord,
+} from "../console";
+
+/** Plain-object store for tests. Not a security reference. */
+export class InMemoryConsoleStore implements ConsoleStore {
+  private readonly users = new Map<string, UserRecord>();
+  private readonly companies = new Map<string, CompanyRecord>();
+  private readonly keys = new Map<string, ApiKeyRecord>();
+  private readonly log: LogRecord[] = [];
+  private readonly settings = new Map<string, Record<string, unknown>>();
+
+  private emailTaken(email: string): boolean {
+    const wanted = email.toLowerCase();
+    return [...this.users.values()].some((u) => u.email.toLowerCase() === wanted);
+  }
+
+  createCompanyAccount(
+    company: CompanyRecord,
+    user: UserRecord,
+  ): Promise<"created" | "email_taken"> {
+    if (this.emailTaken(user.email)) return Promise.resolve("email_taken");
+    this.companies.set(company.id, company);
+    this.users.set(user.id, user);
+    return Promise.resolve("created");
+  }
+
+  createUser(user: UserRecord): Promise<"created" | "email_taken"> {
+    if (this.emailTaken(user.email)) return Promise.resolve("email_taken");
+    this.users.set(user.id, user);
+    return Promise.resolve("created");
+  }
+
+  findUserByEmail(email: string): Promise<UserRecord | undefined> {
+    const wanted = email.toLowerCase();
+    return Promise.resolve([...this.users.values()].find((u) => u.email.toLowerCase() === wanted));
+  }
+
+  findUserById(id: string): Promise<UserRecord | undefined> {
+    return Promise.resolve(this.users.get(id));
+  }
+
+  listCompanies(): Promise<readonly CompanyRecord[]> {
+    return Promise.resolve([...this.companies.values()].sort((a, b) => b.createdAt - a.createdAt));
+  }
+
+  getCompany(id: string): Promise<CompanyRecord | undefined> {
+    return Promise.resolve(this.companies.get(id));
+  }
+
+  saveCompany(company: CompanyRecord): Promise<void> {
+    this.companies.set(company.id, company);
+    return Promise.resolve();
+  }
+
+  listKeys(companyId?: string): Promise<readonly ApiKeyRecord[]> {
+    return Promise.resolve(
+      [...this.keys.values()]
+        .filter((k) => companyId === undefined || k.companyId === companyId)
+        .sort((a, b) => b.createdAt - a.createdAt),
+    );
+  }
+
+  getKey(id: string): Promise<ApiKeyRecord | undefined> {
+    return Promise.resolve(this.keys.get(id));
+  }
+
+  saveKey(key: ApiKeyRecord): Promise<void> {
+    this.keys.set(key.id, key);
+    return Promise.resolve();
+  }
+
+  findKeyByHash(keyHash: string): Promise<ApiKeyRecord | undefined> {
+    return Promise.resolve([...this.keys.values()].find((k) => k.keyHash === keyHash));
+  }
+
+  appendLog(entry: LogRecord): Promise<void> {
+    this.log.push(entry);
+    return Promise.resolve();
+  }
+
+  listLog(limit: number): Promise<readonly LogRecord[]> {
+    return Promise.resolve([...this.log].sort((a, b) => b.at - a.at).slice(0, limit));
+  }
+
+  getSettings(userId: string): Promise<Record<string, unknown> | undefined> {
+    return Promise.resolve(this.settings.get(userId));
+  }
+
+  saveSettings(userId: string, settings: Record<string, unknown>): Promise<void> {
+    this.settings.set(userId, settings);
+    return Promise.resolve();
+  }
+}
+
+/** Deterministic, NOT a real hash: tests only. */
+export const fakePasswordHasher: PasswordHasher = {
+  hash: (plain) => Promise.resolve(`fake$${plain}`),
+  verify: (plain, stored) => Promise.resolve(stored === `fake$${plain}`),
+};

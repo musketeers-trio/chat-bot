@@ -1,6 +1,13 @@
 import { createLogger } from "@chatbot/adapters-observability";
-import { PostgresPersistence, RedisEventBus, pgPool } from "@chatbot/adapters-persistence";
+import { NodeApiKeyMinter, ScryptPasswordHasher } from "@chatbot/adapters-crypto";
+import {
+  PostgresConsoleStore,
+  PostgresPersistence,
+  RedisEventBus,
+  pgPool,
+} from "@chatbot/adapters-persistence";
 import { BullRunQueue } from "@chatbot/adapters-queue";
+import type { ConsoleDeps } from "@chatbot/application";
 import { asInstant } from "@chatbot/domain";
 import { Redis } from "ioredis";
 import { randomUUID } from "node:crypto";
@@ -23,6 +30,15 @@ const ids = { next: () => randomUUID() };
 export function composeApi(config: ApiRuntimeConfig): ComposedApi {
   return config.mode === "standalone" ? composeStandalone(config) : composeApiOnly(config);
 }
+
+/** Accounts, companies and keys live in the same database as the conversations. */
+export const consoleDeps = (pool: pg.Pool): ConsoleDeps => ({
+  store: new PostgresConsoleStore(pgPool(pool)),
+  hasher: new ScryptPasswordHasher(),
+  minter: new NodeApiKeyMinter(),
+  clock,
+  ids,
+});
 
 const apiConfig = (config: ApiRuntimeConfig) => ({
   apiKey: config.apiKey,
@@ -47,6 +63,7 @@ function composeStandalone(config: ApiRuntimeConfig): ComposedApi {
     ids,
     logger,
     config: apiConfig(config),
+    console: consoleDeps(pool),
   });
   return {
     listen: () => runtime.app.listen({ host: config.host, port: config.port }),
@@ -73,6 +90,7 @@ function composeApiOnly(config: ApiRuntimeConfig): ComposedApi {
     ids,
     logger,
     config: apiConfig(config),
+    console: consoleDeps(pool),
   };
   const app = buildApp(deps);
 

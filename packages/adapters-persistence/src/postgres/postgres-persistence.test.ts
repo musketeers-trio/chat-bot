@@ -1,8 +1,9 @@
 import { PGlite } from "@electric-sql/pglite";
-import { persistenceContract } from "@chatbot/ports/testing";
+import { consoleStoreContract, persistenceContract } from "@chatbot/ports/testing";
 import { describe, expect, it } from "vitest";
 
 import { runMigrations } from "./migrate";
+import { PostgresConsoleStore } from "./postgres-console-store";
 import { PostgresPersistence } from "./postgres-persistence";
 import type { SqlClient, SqlPool } from "./sql";
 
@@ -33,6 +34,13 @@ persistenceContract("PostgresPersistence (PGlite)", async () => {
   return { persistence: new PostgresPersistence(pool), close: () => db.close() };
 });
 
+consoleStoreContract("PostgresConsoleStore (PGlite)", async () => {
+  const db = new PGlite();
+  const pool = pglitePool(db);
+  await runMigrations(pool);
+  return { store: new PostgresConsoleStore(pool), close: () => db.close() };
+});
+
 describe("migrations", () => {
   it("are idempotent: running them twice applies each once", async () => {
     const db = new PGlite();
@@ -44,19 +52,18 @@ describe("migrations", () => {
     await db.close();
   });
 
-  it("give every F1 table a tenant_id NOT NULL (the catalog check F2 turns into an RLS check)", async () => {
+  it("give every tenant table a tenant_id NOT NULL (the catalog check F2 turns into an RLS check)", async () => {
     const db = new PGlite();
     await runMigrations(pglitePool(db));
     const tables = await db.query<{ table_name: string }>(
       `select table_name from information_schema.tables
        where table_schema = 'public' and table_name <> 'schema_migrations'`,
     );
-    expect(tables.rows.map((t) => t.table_name).sort()).toEqual([
-      "conversations",
-      "items",
-      "runs",
-      "steps",
-    ]);
+    // Platform-level console tables (migration 0002) are not tenant rows: they have no tenant_id.
+    const platformTables = ["activity_log", "api_keys", "companies", "user_settings", "users"];
+    expect(tables.rows.map((t) => t.table_name).sort()).toEqual(
+      ["conversations", "items", "runs", "steps", ...platformTables].sort(),
+    );
     const columns = await db.query<{ table_name: string; is_nullable: string }>(
       `select table_name, is_nullable from information_schema.columns
        where table_schema = 'public' and column_name = 'tenant_id'`,
