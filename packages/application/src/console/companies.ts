@@ -1,0 +1,348 @@
+import { err, ok, type DomainError, type Result } from "@chatbot/domain";
+import type {
+  ApiKeyRecord,
+  ByokSummary,
+  CompanyRecord,
+  Limits,
+  LogRecord,
+  ProviderName,
+  Rules,
+} from "@chatbot/ports";
+
+import { invalid, notFound, ownCompany, reachableCompany, requireSuper } from "./guards";
+import type { Actor, ConsoleDeps, Outcome } from "./types";
+
+const MAX_REASON = 300;
+const MAX_LABEL = 60;
+const MAX_EXTRA = 1_000;
+const MAX_MODEL = 80;
+const PROVIDERS: readonly ProviderName[] = ["openai", "anthropic", "google"];
+const LOG_LIMIT = 60;
+
+const clamp = (limits: Limits, cap: Limits): Limits => ({
+  rpm: Math.min(limits.rpm, cap.rpm),
+  monthlyTokens: Math.min(limits.monthlyTokens, cap.monthlyTokens),
+});
+
+const validLimits = (value: Limits): boolean =>
+  Number.isInteger(value.rpm) &&
+  Number.isInteger(value.monthlyTokens) &&
+  value.rpm > 0 &&
+  value.monthlyTokens > 0 &&
+  value.rpm <= 1_000_000 &&
+  value.monthlyTokens <= 1_000_000_000_000;
+
+async function note(deps: ConsoleDeps, text: string): Promise<void> {
+  // User-facing text for the platform team's console.
+  await deps.store.appendLog({ id: deps.ids.next(), at: deps.clock.now(), text });
+}
+
+/* ---------- reads ---------- */
+
+export async function listCompanies(
+  deps: ConsoleDeps,
+  actor: Actor,
+): Outcome<readonly CompanyRecord[]> {
+  const allowed = requireSuper(actor);
+  return allowed.ok ? ok(await deps.store.listCompanies()) : allowed;
+}
+
+export async function getCompany(
+  deps: ConsoleDeps,
+  actor: Actor,
+  companyId: string,
+): Outcome<CompanyRecord> {
+  return reachableCompany(deps.store, actor, companyId);
+}
+
+export async function getOwnCompany(deps: ConsoleDeps, actor: Actor): Outcome<CompanyRecord> {
+  return ownCompany(deps.store, actor);
+}
+
+export async function listLog(deps: ConsoleDeps, actor: Actor): Outcome<readonly LogRecord[]> {
+  const allowed = requireSuper(actor);
+  return allowed.ok ? ok(await deps.store.listLog(LOG_LIMIT)) : allowed;
+}
+
+/* ---------- platform team decisions ---------- */
+
+async function decide(
+  deps: ConsoleDeps,
+  actor: Actor,
+  companyId: string,
+  apply: (company: CompanyRecord, now: number) => Result<CompanyRecord, DomainError>,
+  logText: (company: CompanyRecord) => string,
+): Outcome<CompanyRecord> {
+  const allowed = requireSuper(actor);
+  if (!allowed.ok) return allowed;
+  const company = await deps.store.getCompany(companyId);
+  if (company === undefined) return err(notFound("Company"));
+  const next = apply(company, deps.clock.now());
+  if (!next.ok) return next;
+  await deps.store.saveCompany(next.value);
+  await note(deps, logText(company));
+  return next;
+}
+
+const without = <T extends object, K extends keyof T>(value: T, ...keys: K[]): Omit<T, K> => {
+  const copy = { ...value };
+  for (const key of keys) Reflect.deleteProperty(copy, key);
+  return copy;
+};
+
+/** `cap` optionally sets the usage ceiling at approval; limits are clamped under it. */
+export function approveCompany(
+  deps: ConsoleDeps,
+  actor: Actor,
+  companyId: string,
+  options: { readonly cap?: Limits } = {},
+): Outcome<CompanyRecord> {
+  if (options.cap !== undefined && !validLimits(options.cap)) {
+    return Promise.resolve(err(invalid("The cap needs positive whole numbers", "cap")));
+  }
+  return decide(
+    deps,
+    actor,
+    companyId,
+    (company, now) => {
+      const cap = options.cap ?? company.cap;
+      return ok({
+        ...without(company, "reason"),
+        status: "approved",
+        decidedAt: now,
+        notice: "approved",
+        cap,
+        limits: clamp(company.limits, cap),
+      });
+    },
+    (c) => `Aprobaste a ${c.name}`,
+  );
+}
+
+function withReason(reason: string): Result<string, DomainError> {
+  const value = reason.trim();
+  return value.length > MAX_REASON ? err(invalid("The reason is too long", "reason")) : ok(value);
+}
+
+export function rejectCompany(
+  deps: ConsoleDeps,
+  actor: Actor,
+  companyId: string,
+  reason: string,
+): Outcome<CompanyRecord> {
+  const text = withReason(reason);
+  if (!text.ok) return Promise.resolve(text);
+  return decide(
+    deps,
+    actor,
+    companyId,
+    (company, now) => ok({ ...company, status: "rejected", decidedAt: now, reason: text.value }),
+    (c) => `Rechazaste a ${c.name}`,
+  );
+}
+
+export function suspendCompany(
+  deps: ConsoleDeps,
+  actor: Actor,
+  companyId: string,
+  reason: string,
+): Outcome<CompanyRecord> {
+  const text = withReason(reason);
+  if (!text.ok) return Promise.resolve(text);
+  return decide(
+    deps,
+    actor,
+    companyId,
+    (company, now) => ok({ ...company, status: "suspended", decidedAt: now, reason: text.value }),
+    (c) => `Suspendiste a ${c.name}`,
+  );
+}
+
+export function reactivateCompany(
+  deps: ConsoleDeps,
+  actor: Actor,
+  companyId: string,
+): Outcome<CompanyRecord> {
+  return decide(
+    deps,
+    actor,
+    companyId,
+    (company, now) =>
+      ok({
+        ...without(company, "reason"),
+        status: "approved",
+        decidedAt: now,
+        notice: "reactivated",
+      }),
+    (c) => `Reactivaste a ${c.name}`,
+  );
+}
+
+export function setCap(
+  deps: ConsoleDeps,
+  actor: Actor,
+  companyId: string,
+  cap: Limits,
+): Outcome<CompanyRecord> {
+  if (!validLimits(cap))
+    return Promise.resolve(err(invalid("The cap needs positive whole numbers", "cap")));
+  return decide(
+    deps,
+    actor,
+    companyId,
+    (company) => ok({ ...company, cap, limits: clamp(company.limits, cap) }),
+    (c) => `Cambiaste el tope de ${c.name}`,
+  );
+}
+
+/* ---------- company actions ---------- */
+
+async function ownApproved(deps: ConsoleDeps, actor: Actor): Outcome<CompanyRecord> {
+  const company = await ownCompany(deps.store, actor);
+  if (!company.ok) return company;
+  return company.value.status === "approved"
+    ? company
+    : err(invalid("The company is not active", "company"));
+}
+
+export async function acknowledgeNotice(deps: ConsoleDeps, actor: Actor): Outcome<CompanyRecord> {
+  const company = await ownCompany(deps.store, actor);
+  if (!company.ok) return company;
+  const next = without(company.value, "notice");
+  await deps.store.saveCompany(next);
+  return ok(next);
+}
+
+/** A rejected company fixes its data and asks again. Only a rejected one can. */
+export async function resubmitCompany(deps: ConsoleDeps, actor: Actor): Outcome<CompanyRecord> {
+  const company = await ownCompany(deps.store, actor);
+  if (!company.ok) return company;
+  if (company.value.status !== "rejected")
+    return err(invalid("Only a rejected company can ask again", "status"));
+  const next: CompanyRecord = {
+    ...without(company.value, "reason", "decidedAt"),
+    status: "pending",
+  };
+  await deps.store.saveCompany(next);
+  await note(deps, `${company.value.name} pidió revisión otra vez`);
+  return ok(next);
+}
+
+export async function saveRules(
+  deps: ConsoleDeps,
+  actor: Actor,
+  input: { readonly rules: Rules; readonly limits: Limits },
+): Outcome<CompanyRecord> {
+  const company = await ownApproved(deps, actor);
+  if (!company.ok) return company;
+  const { rules, limits } = input;
+  if (typeof rules.extra !== "string" || rules.extra.length > MAX_EXTRA)
+    return err(invalid("The extra rules are too long", "rules.extra"));
+  const flags = [rules.onlyMyBusiness, rules.noPrices, rules.handoff, rules.hidePersonalData];
+  if (!flags.every((flag) => typeof flag === "boolean"))
+    return err(invalid("The rules are not valid", "rules"));
+  if (!validLimits(limits)) return err(invalid("The limits need positive whole numbers", "limits"));
+  // A company can only restrict: its limits never exceed the ceiling the platform set.
+  const next: CompanyRecord = { ...company.value, rules, limits: clamp(limits, company.value.cap) };
+  await deps.store.saveCompany(next);
+  await note(deps, `${company.value.name} actualizó sus reglas y límites`);
+  return ok(next);
+}
+
+/**
+ * Records which provider the company uses and the last four characters of its key. The key
+ * itself is not kept here: storing it needs the key vault (F2), so the model call still uses
+ * the platform's configured key until then.
+ */
+export async function saveByok(
+  deps: ConsoleDeps,
+  actor: Actor,
+  input: { readonly provider: ProviderName; readonly model: string; readonly secret: string },
+): Outcome<CompanyRecord> {
+  const company = await ownApproved(deps, actor);
+  if (!company.ok) return company;
+  const secret = input.secret.trim();
+  if (!PROVIDERS.includes(input.provider)) return err(invalid("Unknown provider", "provider"));
+  if (input.model.length === 0 || input.model.length > MAX_MODEL)
+    return err(invalid("The model is not valid", "model"));
+  if (secret.length < 8 || secret.length > 400)
+    return err(invalid("The key is not valid", "secret"));
+  const byok: ByokSummary = {
+    provider: input.provider,
+    model: input.model,
+    last4: secret.slice(-4),
+    updatedAt: deps.clock.now(),
+  };
+  const next: CompanyRecord = { ...company.value, byok };
+  await deps.store.saveCompany(next);
+  await note(deps, `${company.value.name} conectó su proveedor de IA`);
+  return ok(next);
+}
+
+export async function removeByok(deps: ConsoleDeps, actor: Actor): Outcome<CompanyRecord> {
+  const company = await ownCompany(deps.store, actor);
+  if (!company.ok) return company;
+  const next: CompanyRecord = { ...company.value, byok: null };
+  await deps.store.saveCompany(next);
+  await note(deps, `${company.value.name} quitó su proveedor de IA`);
+  return ok(next);
+}
+
+/* ---------- platform API keys (both roles) ---------- */
+
+export async function listKeys(
+  deps: ConsoleDeps,
+  actor: Actor,
+  companyId?: string,
+): Outcome<readonly ApiKeyRecord[]> {
+  if (actor.role === "super") return ok(await deps.store.listKeys(companyId));
+  const company = await ownCompany(deps.store, actor);
+  if (!company.ok) return company;
+  return ok(await deps.store.listKeys(company.value.id));
+}
+
+/** Returns the secret once; only its hash is stored. */
+export async function createKey(
+  deps: ConsoleDeps,
+  actor: Actor,
+  input: { readonly companyId: string; readonly label: string },
+): Outcome<{ readonly key: ApiKeyRecord; readonly secret: string }> {
+  const company = await reachableCompany(deps.store, actor, input.companyId);
+  if (!company.ok) return company;
+  if (company.value.status !== "approved")
+    return err(invalid("The company is not active", "company"));
+  const label = input.label.trim() || "Sin nombre";
+  if (label.length > MAX_LABEL) return err(invalid("The label is too long", "label"));
+  const minted = deps.minter.mint();
+  const key: ApiKeyRecord = {
+    id: deps.ids.next(),
+    companyId: company.value.id,
+    label,
+    prefix: minted.prefix,
+    last4: minted.last4,
+    keyHash: minted.keyHash,
+    createdAt: deps.clock.now(),
+    createdBy: actor.role,
+  };
+  await deps.store.saveKey(key);
+  const who = actor.role === "super" ? "Emitiste" : `${company.value.name} creó`;
+  await note(deps, `${who} la key "${label}" para ${company.value.name}`);
+  return ok({ key, secret: minted.secret });
+}
+
+export async function revokeKey(
+  deps: ConsoleDeps,
+  actor: Actor,
+  keyId: string,
+): Outcome<ApiKeyRecord> {
+  const key = await deps.store.getKey(keyId);
+  if (key === undefined) return err(notFound("Key"));
+  const company = await reachableCompany(deps.store, actor, key.companyId);
+  if (!company.ok) return err(notFound("Key"));
+  if (key.revokedAt !== undefined) return ok(key);
+  const next: ApiKeyRecord = { ...key, revokedAt: deps.clock.now() };
+  await deps.store.saveKey(next);
+  const who = actor.role === "super" ? "Revocaste" : `${company.value.name} revocó`;
+  await note(deps, `${who} la key "${key.label}" de ${company.value.name}`);
+  return ok(next);
+}

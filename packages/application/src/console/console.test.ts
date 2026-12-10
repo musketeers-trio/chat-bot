@@ -1,0 +1,396 @@
+import { InMemoryConsoleStore, fakePasswordHasher } from "@chatbot/ports/testing";
+import { describe, expect, it } from "vitest";
+
+import {
+  acknowledgeNotice,
+  approveCompany,
+  createKey,
+  createSuperUser,
+  getOwnCompany,
+  listCompanies,
+  listKeys,
+  listLog,
+  login,
+  reactivateCompany,
+  registerCompany,
+  rejectCompany,
+  removeByok,
+  resubmitCompany,
+  revokeKey,
+  saveByok,
+  saveRules,
+  saveSettings,
+  setCap,
+  suspendCompany,
+  type Actor,
+  type ConsoleDeps,
+} from "./index";
+
+const fakeHash = (secret: string): string => `hash:${Array.from(secret).reverse().join("")}`;
+
+function setup() {
+  let n = 0;
+  let now = 1_000;
+  const store = new InMemoryConsoleStore();
+  const deps: ConsoleDeps = {
+    store,
+    hasher: fakePasswordHasher,
+    minter: {
+      mint: () => {
+        n += 1;
+        const secret = `mk_live_secret${String(n).padStart(20, "0")}`;
+        return { secret, prefix: "mk_live_", last4: secret.slice(-4), keyHash: fakeHash(secret) };
+      },
+      hash: fakeHash,
+    },
+    clock: { now: () => (now += 1) as never },
+    ids: { next: () => `00000000-0000-4000-8000-${String((n += 1)).padStart(12, "0")}` },
+  };
+  return { deps, store };
+}
+
+const actorOf = (user: { id: string; role: "super" | "company"; companyId?: string }): Actor => ({
+  userId: user.id,
+  role: user.role,
+  ...(user.companyId === undefined ? {} : { companyId: user.companyId }),
+});
+
+async function world() {
+  const { deps, store } = setup();
+  const ana = await registerCompany(deps, {
+    company: "Acme",
+    email: "ana@acme.co",
+    password: "password-1",
+  });
+  const leo = await registerCompany(deps, {
+    company: "Nubex",
+    email: "leo@nubex.io",
+    password: "password-2",
+  });
+  const root = await createSuperUser(deps, { email: "root@musk.ai", password: "password-3" });
+  if (
+    !ana.ok ||
+    !leo.ok ||
+    !root.ok ||
+    ana.value.company === undefined ||
+    leo.value.company === undefined
+  ) {
+    throw new Error("setup failed");
+  }
+  return {
+    deps,
+    store,
+    ana: actorOf(ana.value.user),
+    leo: actorOf(leo.value.user),
+    root: actorOf(root.value),
+    acme: ana.value.company.id,
+    nubex: leo.value.company.id,
+  };
+}
+
+describe("registration and login", () => {
+  it("creates a pending company with its admin and logs the request", async () => {
+    const { deps, store } = setup();
+    const r = await registerCompany(deps, {
+      company: " Acme ",
+      email: " Ana@Acme.co ",
+      password: "password-1",
+    });
+    expect(r.ok && r.value.company).toMatchObject({
+      name: "Acme",
+      domain: "acme.co",
+      status: "pending",
+      adminEmail: "Ana@Acme.co",
+    });
+    expect(r.ok && r.value.user).toMatchObject({ role: "company", email: "Ana@Acme.co" });
+    expect((await store.listLog(5)).map((l) => l.text)).toEqual(["Acme pidió acceso"]);
+  });
+
+  it("rejects bad input with the failing field, and stores nothing", async () => {
+    const { deps, store } = setup();
+    const cases: [Partial<{ company: string; email: string; password: string }>, string][] = [
+      [{ email: "nope" }, "email"],
+      [{ password: "short" }, "password"],
+      [{ password: "x".repeat(129) }, "password"],
+      [{ company: "A" }, "company"],
+    ];
+    for (const [patch, field] of cases) {
+      const r = await registerCompany(deps, {
+        company: "Acme",
+        email: "a@b.co",
+        password: "password-1",
+        ...patch,
+      });
+      expect(!r.ok && r.error).toMatchObject({
+        code: "VALIDATION_FAILED",
+        details: { fields: [field] },
+      });
+    }
+    expect(await store.listCompanies()).toEqual([]);
+  });
+
+  it("answers CONFLICT for a taken email, in any case", async () => {
+    const { deps } = setup();
+    await registerCompany(deps, { company: "Acme", email: "ana@acme.co", password: "password-1" });
+    const again = await registerCompany(deps, {
+      company: "Other",
+      email: "ANA@acme.co",
+      password: "password-9",
+    });
+    expect(!again.ok && again.error.code).toBe("CONFLICT");
+  });
+
+  it("logs in with the right password and returns the company", async () => {
+    const { deps } = setup();
+    await registerCompany(deps, { company: "Acme", email: "ana@acme.co", password: "password-1" });
+    const r = await login(deps, { email: "ANA@acme.co", password: "password-1" });
+    expect(r.ok && r.value.company?.name).toBe("Acme");
+  });
+
+  it("gives the same answer for a wrong password and an unknown email", async () => {
+    const { deps } = setup();
+    await registerCompany(deps, { company: "Acme", email: "ana@acme.co", password: "password-1" });
+    const wrong = await login(deps, { email: "ana@acme.co", password: "password-X" });
+    const unknown = await login(deps, { email: "ghost@acme.co", password: "password-1" });
+    const huge = await login(deps, { email: "ana@acme.co", password: "x".repeat(5_000) });
+    for (const r of [wrong, unknown, huge])
+      expect(!r.ok && r.error).toMatchObject({
+        code: "UNAUTHENTICATED",
+        message: "Correo o contraseña incorrectos.",
+      });
+    expect(wrong).toEqual(unknown);
+  });
+
+  it("creates platform staff without a company, once per email", async () => {
+    const { deps, store } = setup();
+    const a = await createSuperUser(deps, { email: "root@musk.ai", password: "password-3" });
+    expect(a.ok && a.value).toMatchObject({ role: "super" });
+    expect(a.ok && a.value.companyId).toBeUndefined();
+    const b = await createSuperUser(deps, { email: "root@musk.ai", password: "password-3" });
+    expect(!b.ok && b.error.code).toBe("CONFLICT");
+    expect(await store.findUserByEmail("root@musk.ai")).toBeDefined();
+  });
+});
+
+describe("platform team decisions", () => {
+  it("only staff list companies and the log; a company user gets a 404", async () => {
+    const w = await world();
+    expect((await listCompanies(w.deps, w.root)).ok).toBe(true);
+    expect((await listLog(w.deps, w.root)).ok).toBe(true);
+    for (const r of [
+      await listCompanies(w.deps, w.ana),
+      await listLog(w.deps, w.ana),
+      await approveCompany(w.deps, w.ana, w.acme),
+    ]) {
+      expect(!r.ok && r.error.code).toBe("RESOURCE_NOT_FOUND");
+    }
+  });
+
+  it("approves with a ceiling, clamps limits under it, and sets the notice", async () => {
+    const w = await world();
+    const r = await approveCompany(w.deps, w.root, w.acme, {
+      cap: { rpm: 30, monthlyTokens: 100_000 },
+    });
+    expect(r.ok && r.value).toMatchObject({
+      status: "approved",
+      notice: "approved",
+      cap: { rpm: 30, monthlyTokens: 100_000 },
+      limits: { rpm: 30, monthlyTokens: 100_000 },
+    });
+    expect(r.ok && r.value.decidedAt).toBeGreaterThan(0);
+    expect(
+      (await approveCompany(w.deps, w.root, w.acme, { cap: { rpm: 0, monthlyTokens: 1 } })).ok,
+    ).toBe(false);
+  });
+
+  it("rejects and suspends with a reason, reactivates, and logs each decision", async () => {
+    const w = await world();
+    const rej = await rejectCompany(w.deps, w.root, w.nubex, "  No domain  ");
+    expect(rej.ok && rej.value).toMatchObject({ status: "rejected", reason: "No domain" });
+    await approveCompany(w.deps, w.root, w.acme);
+    const sus = await suspendCompany(w.deps, w.root, w.acme, "Over limit");
+    expect(sus.ok && sus.value).toMatchObject({ status: "suspended", reason: "Over limit" });
+    const back = await reactivateCompany(w.deps, w.root, w.acme);
+    expect(back.ok && back.value).toMatchObject({ status: "approved", notice: "reactivated" });
+    expect(back.ok && back.value.reason).toBeUndefined();
+    const texts = (await w.store.listLog(20)).map((l) => l.text);
+    expect(texts).toEqual(
+      expect.arrayContaining([
+        "Rechazaste a Nubex",
+        "Aprobaste a Acme",
+        "Suspendiste a Acme",
+        "Reactivaste a Acme",
+      ]),
+    );
+    expect((await rejectCompany(w.deps, w.root, w.nubex, "x".repeat(301))).ok).toBe(false);
+  });
+
+  it("answers 404 for an unknown company", async () => {
+    const w = await world();
+    const r = await approveCompany(w.deps, w.root, "00000000-0000-4000-8000-0000000000ff");
+    expect(!r.ok && r.error.code).toBe("RESOURCE_NOT_FOUND");
+  });
+
+  it("lowering the ceiling pulls the company's limits down with it", async () => {
+    const w = await world();
+    await approveCompany(w.deps, w.root, w.acme);
+    const r = await setCap(w.deps, w.root, w.acme, { rpm: 10, monthlyTokens: 1_000 });
+    expect(r.ok && r.value.limits).toEqual({ rpm: 10, monthlyTokens: 1_000 });
+  });
+});
+
+describe("company actions", () => {
+  it("cannot do anything that needs approval before being approved", async () => {
+    const w = await world();
+    const rules = {
+      rules: {
+        onlyMyBusiness: true,
+        noPrices: false,
+        handoff: false,
+        hidePersonalData: false,
+        extra: "",
+      },
+      limits: { rpm: 5, monthlyTokens: 5 },
+    };
+    for (const r of [
+      await saveRules(w.deps, w.ana, rules),
+      await saveByok(w.deps, w.ana, {
+        provider: "google",
+        model: "gemini-3-flash",
+        secret: "abcdefgh1234",
+      }),
+      await createKey(w.deps, w.ana, { companyId: w.acme, label: "x" }),
+    ]) {
+      expect(!r.ok && r.error.code).toBe("VALIDATION_FAILED");
+    }
+  });
+
+  it("saves rules and keeps limits under the platform ceiling", async () => {
+    const w = await world();
+    await approveCompany(w.deps, w.root, w.acme, { cap: { rpm: 100, monthlyTokens: 1_000 } });
+    const r = await saveRules(w.deps, w.ana, {
+      rules: {
+        onlyMyBusiness: true,
+        noPrices: true,
+        handoff: false,
+        hidePersonalData: true,
+        extra: "Be brief",
+      },
+      limits: { rpm: 999, monthlyTokens: 500 },
+    });
+    expect(r.ok && r.value).toMatchObject({
+      rules: { onlyMyBusiness: true, extra: "Be brief" },
+      limits: { rpm: 100, monthlyTokens: 500 },
+    });
+    const bad = await saveRules(w.deps, w.ana, {
+      rules: {
+        onlyMyBusiness: "yes" as never,
+        noPrices: false,
+        handoff: false,
+        hidePersonalData: false,
+        extra: "",
+      },
+      limits: { rpm: 1, monthlyTokens: 1 },
+    });
+    expect(bad.ok).toBe(false);
+  });
+
+  it("stores only the last four characters of the provider key, never the key", async () => {
+    const w = await world();
+    await approveCompany(w.deps, w.root, w.acme);
+    const r = await saveByok(w.deps, w.ana, {
+      provider: "anthropic",
+      model: "claude-sonnet-5-5",
+      secret: " sk-ant-SECRET-k3Qa ",
+    });
+    expect(r.ok && r.value.byok).toMatchObject({
+      provider: "anthropic",
+      model: "claude-sonnet-5-5",
+      last4: "k3Qa",
+    });
+    expect(JSON.stringify(await w.store.getCompany(w.acme))).not.toContain("SECRET");
+    expect(
+      (
+        await saveByok(w.deps, w.ana, {
+          provider: "x" as never,
+          model: "m",
+          secret: "abcdefgh1234",
+        })
+      ).ok,
+    ).toBe(false);
+    const gone = await removeByok(w.deps, w.ana);
+    expect(gone.ok && gone.value.byok).toBeNull();
+  });
+
+  it("a rejected company can ask again; any other state cannot", async () => {
+    const w = await world();
+    expect((await resubmitCompany(w.deps, w.ana)).ok).toBe(false);
+    await rejectCompany(w.deps, w.root, w.acme, "No domain");
+    const r = await resubmitCompany(w.deps, w.ana);
+    expect(r.ok && r.value.status).toBe("pending");
+    expect(r.ok && r.value.reason).toBeUndefined();
+  });
+
+  it("acknowledging clears the one-time notice", async () => {
+    const w = await world();
+    await approveCompany(w.deps, w.root, w.acme);
+    expect((await getOwnCompany(w.deps, w.ana)).ok && (await getOwnCompany(w.deps, w.ana)).ok).toBe(
+      true,
+    );
+    const r = await acknowledgeNotice(w.deps, w.ana);
+    expect(r.ok && r.value.notice).toBeUndefined();
+    expect((await getOwnCompany(w.deps, w.root)).ok).toBe(false);
+  });
+});
+
+describe("platform API keys", () => {
+  it("shows the secret once, stores only its hash and last four", async () => {
+    const w = await world();
+    await approveCompany(w.deps, w.root, w.acme);
+    const r = await createKey(w.deps, w.ana, { companyId: w.acme, label: "  Production " });
+    expect(r.ok && r.value.secret).toMatch(/^mk_live_/);
+    const stored = JSON.stringify(await w.store.listKeys(w.acme));
+    expect(stored).not.toContain(r.ok ? r.value.secret : "");
+    expect(r.ok && r.value.key).toMatchObject({
+      label: "Production",
+      createdBy: "company",
+      companyId: w.acme,
+    });
+  });
+
+  it("scopes keys: a company sees and revokes only its own, staff see all", async () => {
+    const w = await world();
+    await approveCompany(w.deps, w.root, w.acme);
+    await approveCompany(w.deps, w.root, w.nubex);
+    const mine = await createKey(w.deps, w.ana, { companyId: w.acme, label: "a" });
+    const theirs = await createKey(w.deps, w.leo, { companyId: w.nubex, label: "b" });
+    if (!mine.ok || !theirs.ok) throw new Error("setup failed");
+
+    const cross = await createKey(w.deps, w.ana, { companyId: w.nubex, label: "evil" });
+    expect(!cross.ok && cross.error.code).toBe("RESOURCE_NOT_FOUND");
+    const steal = await revokeKey(w.deps, w.ana, theirs.value.key.id);
+    expect(!steal.ok && steal.error.code).toBe("RESOURCE_NOT_FOUND");
+    expect((await w.store.getKey(theirs.value.key.id))?.revokedAt).toBeUndefined();
+
+    const own = await listKeys(w.deps, w.ana);
+    expect(own.ok && own.value.map((k) => k.id)).toEqual([mine.value.key.id]);
+    const all = await listKeys(w.deps, w.root);
+    expect(all.ok && all.value).toHaveLength(2);
+
+    const done = await revokeKey(w.deps, w.root, theirs.value.key.id);
+    expect(done.ok && done.value.revokedAt).toBeGreaterThan(0);
+    const again = await revokeKey(w.deps, w.root, theirs.value.key.id);
+    expect(again.ok && again.value.revokedAt).toBe(done.ok ? done.value.revokedAt : -1);
+  });
+});
+
+describe("settings", () => {
+  it("saves an object per user and refuses anything else or too large", async () => {
+    const w = await world();
+    expect((await saveSettings(w.deps, w.ana, { tone: "calmado" })).ok).toBe(true);
+    expect(await w.store.getSettings(w.ana.userId)).toEqual({ tone: "calmado" });
+    expect(await w.store.getSettings(w.leo.userId)).toBeUndefined();
+    for (const bad of [null, "x", [1], { big: "x".repeat(20_000) }])
+      expect((await saveSettings(w.deps, w.ana, bad)).ok).toBe(false);
+  });
+});

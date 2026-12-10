@@ -1,0 +1,178 @@
+import { afterEach, describe, expect, it } from "vitest";
+
+import type { ApiKeyRecord, CompanyRecord, ConsoleStore, UserRecord } from "../console";
+
+export interface ConsoleStoreHarness {
+  readonly store: ConsoleStore;
+  close(): Promise<void> | void;
+}
+
+const company = (over: Partial<CompanyRecord> = {}): CompanyRecord => ({
+  id: "00000000-0000-4000-8000-0000000000c1",
+  name: "Acme",
+  domain: "acme.co",
+  adminEmail: "ana@acme.co",
+  status: "pending",
+  createdAt: 1_000,
+  cap: { rpm: 300, monthlyTokens: 2_000_000 },
+  limits: { rpm: 60, monthlyTokens: 500_000 },
+  rules: {
+    onlyMyBusiness: false,
+    noPrices: false,
+    handoff: false,
+    hidePersonalData: false,
+    extra: "",
+  },
+  byok: null,
+  ...over,
+});
+
+const user = (over: Partial<UserRecord> = {}): UserRecord => ({
+  id: "00000000-0000-4000-8000-0000000000a1",
+  email: "ana@acme.co",
+  passwordHash: "hash-1",
+  role: "company",
+  companyId: "00000000-0000-4000-8000-0000000000c1",
+  createdAt: 1_000,
+  ...over,
+});
+
+const key = (over: Partial<ApiKeyRecord> = {}): ApiKeyRecord => ({
+  id: "00000000-0000-4000-8000-0000000000b1",
+  companyId: "00000000-0000-4000-8000-0000000000c1",
+  label: "Production",
+  prefix: "mk_live_",
+  last4: "9fT2",
+  keyHash: "sha-1",
+  createdAt: 2_000,
+  createdBy: "super",
+  ...over,
+});
+
+/** Behaviour every `ConsoleStore` must have. */
+export function consoleStoreContract(
+  name: string,
+  create: () => Promise<ConsoleStoreHarness>,
+): void {
+  describe(`ConsoleStore contract: ${name}`, () => {
+    let harness: ConsoleStoreHarness | undefined;
+    const open = async (): Promise<ConsoleStore> => {
+      harness = await create();
+      return harness.store;
+    };
+    afterEach(async () => {
+      await harness?.close();
+      harness = undefined;
+    });
+
+    it("creates a company and its admin together and finds the user by email, any case", async () => {
+      const store = await open();
+      expect(await store.createCompanyAccount(company(), user())).toBe("created");
+      expect(await store.findUserByEmail("ANA@Acme.co")).toEqual(user());
+      expect(await store.findUserById(user().id)).toEqual(user());
+      expect(await store.getCompany(company().id)).toEqual(company());
+    });
+
+    it("refuses a second account with the same email (any case) and keeps the first intact", async () => {
+      const store = await open();
+      await store.createCompanyAccount(company(), user());
+      const again = await store.createCompanyAccount(
+        company({ id: "00000000-0000-4000-8000-0000000000c2", name: "Other" }),
+        user({ id: "00000000-0000-4000-8000-0000000000a2", email: "ANA@acme.co" }),
+      );
+      expect(again).toBe("email_taken");
+      expect(await store.listCompanies()).toHaveLength(1);
+    });
+
+    it("creates a platform user without a company", async () => {
+      const store = await open();
+      const staff: UserRecord = {
+        id: "00000000-0000-4000-8000-0000000000a9",
+        email: "root@musk.ai",
+        passwordHash: "hash-9",
+        role: "super",
+        createdAt: 1_000,
+      };
+      expect(await store.createUser(staff)).toBe("created");
+      expect(await store.findUserByEmail("root@musk.ai")).toEqual(staff);
+      expect(await store.createUser(staff)).toBe("email_taken");
+    });
+
+    it("returns undefined for unknown users, companies and keys", async () => {
+      const store = await open();
+      expect(await store.findUserByEmail("nobody@x.co")).toBeUndefined();
+      expect(await store.findUserById("00000000-0000-4000-8000-0000000000ff")).toBeUndefined();
+      expect(await store.getCompany("00000000-0000-4000-8000-0000000000ff")).toBeUndefined();
+      expect(await store.getKey("00000000-0000-4000-8000-0000000000ff")).toBeUndefined();
+      expect(await store.getSettings("00000000-0000-4000-8000-0000000000ff")).toBeUndefined();
+    });
+
+    it("replaces a company on save, optional fields included, and lists newest first", async () => {
+      const store = await open();
+      await store.createCompanyAccount(company(), user());
+      await store.saveCompany(
+        company({
+          status: "approved",
+          decidedAt: 5_000,
+          notice: "approved",
+          byok: { provider: "google", model: "gemini-3-flash", last4: "abcd", updatedAt: 6_000 },
+        }),
+      );
+      const saved = await store.getCompany(company().id);
+      expect(saved?.status).toBe("approved");
+      expect(saved?.decidedAt).toBe(5_000);
+      expect(saved?.byok?.last4).toBe("abcd");
+      await store.saveCompany(company({ status: "rejected", reason: "No domain" }));
+      const rejected = await store.getCompany(company().id);
+      expect(rejected?.reason).toBe("No domain");
+      expect(rejected?.decidedAt).toBeUndefined();
+      expect(rejected?.byok).toBeNull();
+
+      await store.createCompanyAccount(
+        company({ id: "00000000-0000-4000-8000-0000000000c2", createdAt: 9_000 }),
+        user({
+          id: "00000000-0000-4000-8000-0000000000a2",
+          email: "b@b.co",
+          companyId: "00000000-0000-4000-8000-0000000000c2",
+        }),
+      );
+      expect((await store.listCompanies()).map((c) => c.createdAt)).toEqual([9_000, 1_000]);
+    });
+
+    it("stores keys, filters by company, finds by hash and keeps revoked ones", async () => {
+      const store = await open();
+      await store.createCompanyAccount(company(), user());
+      await store.saveKey(key());
+      await store.saveKey(
+        key({ id: "00000000-0000-4000-8000-0000000000b2", keyHash: "sha-2", createdAt: 3_000 }),
+      );
+      await store.saveKey(key({ id: "00000000-0000-4000-8000-0000000000b1", revokedAt: 4_000 }));
+      expect((await store.listKeys(company().id)).map((k) => k.keyHash)).toEqual([
+        "sha-2",
+        "sha-1",
+      ]);
+      expect(await store.listKeys("00000000-0000-4000-8000-0000000000c9")).toEqual([]);
+      expect((await store.findKeyByHash("sha-1"))?.revokedAt).toBe(4_000);
+      expect(await store.findKeyByHash("nope")).toBeUndefined();
+      expect((await store.getKey("00000000-0000-4000-8000-0000000000b2"))?.label).toBe(
+        "Production",
+      );
+    });
+
+    it("keeps an append-only log, newest first, capped by the limit", async () => {
+      const store = await open();
+      await store.appendLog({ id: "00000000-0000-4000-8000-0000000000d1", at: 1, text: "first" });
+      await store.appendLog({ id: "00000000-0000-4000-8000-0000000000d2", at: 3, text: "third" });
+      await store.appendLog({ id: "00000000-0000-4000-8000-0000000000d3", at: 2, text: "second" });
+      expect((await store.listLog(2)).map((l) => l.text)).toEqual(["third", "second"]);
+    });
+
+    it("saves settings per user and overwrites them", async () => {
+      const store = await open();
+      await store.createCompanyAccount(company(), user());
+      await store.saveSettings(user().id, { tone: "calmado" });
+      await store.saveSettings(user().id, { tone: "cercano", accent: "#1951fc" });
+      expect(await store.getSettings(user().id)).toEqual({ tone: "cercano", accent: "#1951fc" });
+    });
+  });
+}

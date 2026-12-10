@@ -16,9 +16,18 @@ import type {
   BotVersionId,
 } from "@chatbot/domain";
 
+export interface ConversationSummary {
+  readonly conversation: Conversation;
+  /** Time of the last item, or of creation when the thread is empty. */
+  readonly updatedAt: Instant;
+}
+
 export interface ConversationRepository {
   create(conversation: Conversation): Promise<void>;
   get(id: ConversationId): Promise<Conversation | undefined>;
+  /** The user's threads, most recently active first. */
+  listByUser(userId: string): Promise<readonly ConversationSummary[]>;
+  rename(id: ConversationId, title: string): Promise<void>;
 }
 
 export interface ItemRepository {

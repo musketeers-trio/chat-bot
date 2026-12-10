@@ -2,7 +2,7 @@ import { FakeLlmProvider, GeminiProvider, scripts } from "@chatbot/adapters-llm"
 import { createNoopTracer, createOtelMeter } from "@chatbot/adapters-observability";
 import { MemoryEventBus } from "@chatbot/adapters-persistence";
 import { MemoryRunQueue } from "@chatbot/adapters-queue";
-import { processRunJob, type RunEngineDeps } from "@chatbot/application";
+import { processRunJob, type ConsoleDeps, type RunEngineDeps } from "@chatbot/application";
 import { DEFAULT_RUN_LIMITS, type RunConfiguration } from "@chatbot/domain";
 import type {
   Clock,
@@ -36,6 +36,7 @@ export interface StandaloneDeps {
   readonly ids: IdGenerator;
   readonly logger: Logger;
   readonly config: ApiConfig;
+  readonly console?: ConsoleDeps;
 }
 
 export interface StandaloneRuntime {
@@ -85,6 +86,7 @@ export function createStandalone(deps: StandaloneDeps): StandaloneRuntime {
     ids: deps.ids,
     logger: deps.logger,
     config: deps.config,
+    ...(deps.console === undefined ? {} : { console: deps.console }),
   });
   return {
     app,

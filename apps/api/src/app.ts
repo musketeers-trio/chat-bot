@@ -7,10 +7,16 @@ import {
   type DomainError,
   type TenantId,
 } from "@chatbot/domain";
-import { cancelRun, handleMessage, startConversation } from "@chatbot/application";
+import {
+  cancelRun,
+  handleMessage,
+  startConversation,
+  type ConsoleDeps,
+} from "@chatbot/application";
 import type { Clock, EventBus, IdGenerator, Logger, Persistence, RunQueue } from "@chatbot/ports";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 
+import { registerConsoleRoutes } from "./console-routes";
 import { ApiError, statusFor } from "./http/errors";
 import { toPublicEventData, toPublicMessage, toPublicRun } from "./http/public";
 
@@ -32,6 +38,8 @@ export interface ApiDeps {
   readonly ids: IdGenerator;
   readonly logger: Logger;
   readonly config: ApiConfig;
+  /** Accounts, companies and keys. Without it those routes do not exist. */
+  readonly console?: ConsoleDeps;
 }
 
 declare module "fastify" {
@@ -44,6 +52,7 @@ const PREFIX = "/api/v1";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
 const MAX_TEXT = 8_000;
+const MAX_TITLE = 120;
 const ALLOWED_HEADERS = "Authorization, Content-Type, Last-Event-ID, Idempotency-Key, X-Request-Id";
 
 const notFound = (what: string): ApiError =>
@@ -94,7 +103,7 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
     }
     if (request.method === "OPTIONS") {
       void reply
-        .header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        .header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
         .header("Access-Control-Allow-Headers", ALLOWED_HEADERS)
         .header("Access-Control-Max-Age", "600")
         .code(204)
@@ -162,30 +171,117 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
     return id;
   };
 
+  /**
+   * The console user the front's server says is calling (`X-User-Id`), if any. A header that
+   * names no real user is a 401, never silently treated as "no user".
+   */
+  const callerOf = async (request: FastifyRequest): Promise<string | undefined> => {
+    const sent = request.headers["x-user-id"];
+    if (sent === undefined) return undefined;
+    const user =
+      typeof sent === "string" && UUID.test(sent) && deps.console !== undefined
+        ? await deps.console.store.findUserById(sent)
+        : undefined;
+    if (user === undefined) {
+      throw new ApiError(domainError("UNAUTHENTICATED", "Sign in to continue", "tenant"));
+    }
+    return user.id;
+  };
+
+  /** A thread that has an owner is invisible (404) to everyone else, and to anonymous callers. */
+  const ownedConversation = async (request: FastifyRequest, id: string) => {
+    const caller = await callerOf(request);
+    const conversation = await deps.persistence.withTenant(config.tenantId, (r) =>
+      r.conversations.get(id as never),
+    );
+    if (conversation === undefined) throw notFound("Conversation");
+    if (conversation.userId !== undefined && conversation.userId !== caller) {
+      throw notFound("Conversation");
+    }
+    return conversation;
+  };
+
+  /** Same rule for a run, through the thread it belongs to. */
+  const ownedRun = async (request: FastifyRequest, id: string) => {
+    const run = await deps.persistence.withTenant(config.tenantId, (r) => r.runs.get(id as never));
+    if (run === undefined) throw notFound("Run");
+    try {
+      await ownedConversation(request, run.conversationId);
+    } catch (error) {
+      if (error instanceof ApiError && error.domain.code === "RESOURCE_NOT_FOUND")
+        throw notFound("Run");
+      throw error;
+    }
+    return run;
+  };
+
   app.get(`${PREFIX}/health`, (request) => envelope(request, { status: "ok" }));
 
+  if (deps.console !== undefined) registerConsoleRoutes(app, deps.console, envelope);
+
   app.post(`${PREFIX}/conversations`, async (request, reply) => {
+    const userId = await callerOf(request);
     const conversation = unwrap(
       await startConversation(deps, {
         tenantId: config.tenantId,
         botVersionId: config.botVersionId,
+        ...(userId === undefined ? {} : { userId }),
       }),
     );
     void reply.code(201);
     return envelope(request, {
       id: conversation.id,
       status: conversation.status,
+      title: conversation.title ?? null,
       created_at: new Date(conversation.createdAt).toISOString(),
     });
   });
 
-  app.get(`${PREFIX}/conversations/:id/messages`, async (request) => {
+  app.get(`${PREFIX}/conversations`, async (request) => {
+    const userId = await callerOf(request);
+    if (userId === undefined) {
+      throw new ApiError(domainError("UNAUTHENTICATED", "Sign in to continue", "tenant"));
+    }
+    const list = await deps.persistence.withTenant(config.tenantId, (r) =>
+      r.conversations.listByUser(userId),
+    );
+    return envelope(
+      request,
+      list.map(({ conversation, updatedAt }) => ({
+        id: conversation.id,
+        title: conversation.title ?? null,
+        status: conversation.status,
+        created_at: new Date(conversation.createdAt).toISOString(),
+        updated_at: new Date(updatedAt).toISOString(),
+      })),
+    );
+  });
+
+  app.patch(`${PREFIX}/conversations/:id`, async (request) => {
     const id = idParam(request, "Conversation");
-    const items = await deps.persistence.withTenant(config.tenantId, async (r) => {
-      const conversation = await r.conversations.get(id as never);
-      return conversation === undefined ? undefined : r.items.list(conversation.id);
-    });
-    if (items === undefined) throw notFound("Conversation");
+    const conversation = await ownedConversation(request, id);
+    const title = (request.body as { title?: unknown } | undefined)?.title;
+    if (typeof title !== "string" || title.trim() === "" || title.length > MAX_TITLE) {
+      throw new ApiError(
+        domainError(
+          "VALIDATION_FAILED",
+          `title must be a non-empty string of at most ${String(MAX_TITLE)} characters`,
+          "tenant",
+          { fields: ["title"] },
+        ),
+      );
+    }
+    await deps.persistence.withTenant(config.tenantId, (r) =>
+      r.conversations.rename(conversation.id, title.trim()),
+    );
+    return envelope(request, { id: conversation.id, title: title.trim() });
+  });
+
+  app.get(`${PREFIX}/conversations/:id/messages`, async (request) => {
+    const conversation = await ownedConversation(request, idParam(request, "Conversation"));
+    const items = await deps.persistence.withTenant(config.tenantId, (r) =>
+      r.items.list(conversation.id),
+    );
     return envelope(
       request,
       items.map(toPublicMessage).filter((m) => m !== undefined),
@@ -194,6 +290,7 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
 
   app.post(`${PREFIX}/conversations/:id/messages`, async (request, reply) => {
     const id = idParam(request, "Conversation");
+    await ownedConversation(request, id);
     const body = request.body as { text?: unknown } | undefined;
     const text = body?.text;
     if (typeof text !== "string" || text.trim() === "" || text.length > MAX_TEXT) {
@@ -225,22 +322,19 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
   });
 
   app.get(`${PREFIX}/runs/:id`, async (request) => {
-    const id = idParam(request, "Run");
-    const run = await deps.persistence.withTenant(config.tenantId, (r) => r.runs.get(id as never));
-    if (run === undefined) throw notFound("Run");
+    const run = await ownedRun(request, idParam(request, "Run"));
     return envelope(request, toPublicRun(run));
   });
 
   app.post(`${PREFIX}/runs/:id/cancel`, async (request) => {
     const id = idParam(request, "Run");
+    await ownedRun(request, id);
     const run = unwrap(await cancelRun(deps, { tenantId: config.tenantId, runId: id as never }));
     return envelope(request, toPublicRun(run));
   });
 
   app.get(`${PREFIX}/runs/:id/events`, async (request, reply) => {
-    const id = idParam(request, "Run");
-    const run = await deps.persistence.withTenant(config.tenantId, (r) => r.runs.get(id as never));
-    if (run === undefined) throw notFound("Run");
+    const run = await ownedRun(request, idParam(request, "Run"));
     const ref = { tenantId: config.tenantId, runId: run.id };
     const afterId = lastEventId(request);
 

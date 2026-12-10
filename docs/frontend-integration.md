@@ -287,18 +287,67 @@ RUN=$(curl -s -X POST $BASE/conversations/$CONV/messages -H "Authorization: Bear
 curl -N $BASE/runs/$RUN/events -H "Authorization: Bearer $KEY"
 ```
 
-## 7. What the MVP does not have (yet)
+## 7. Accounts, console data and conversations per user
+
+Everything below is stored in PostgreSQL. The browser never calls the API: the front's **server** (NextAuth `authorize`, route handlers, server actions) does, with the shared `Authorization: Bearer <key>`, and names the signed-in person with the header `X-User-Id: <user id>`. The id comes from the `user.id` that `POST /auth/login` returned (keep it in the NextAuth session/JWT). Never take it from the browser. A missing, malformed or unknown `X-User-Id` on a route that needs one is `401 UNAUTHENTICATED`.
+
+Roles: `company` (a company admin) and `super` (platform team). A resource outside the caller's scope is **404**, never 403: a company user calling a platform route gets 404.
+
+### Sign-in (use these from NextAuth's Credentials `authorize` and from the sign-up page)
+
+| Route                 | Body                           | Success                                                   |
+| --------------------- | ------------------------------ | --------------------------------------------------------- |
+| `POST /auth/register` | `{ company, email, password }` | `201` `{ user, company }`. The company starts `pending`.  |
+| `POST /auth/login`    | `{ email, password }`          | `200` `{ user, company }` (`company` is `null` for staff) |
+
+- `user` = `{ id, email, role, company_id }`. It never carries the password or its hash.
+- Errors: `409 CONFLICT` (email already registered, any letter case), `422 VALIDATION_FAILED` (`details.fields` names the field; password is 8 to 128 characters), `401 UNAUTHENTICATED` with the same message for a wrong password and an unknown email, `429 RATE_LIMIT_EXCEEDED` after 10 failed logins for one email (15 minutes).
+- The API keeps no session. NextAuth owns the session; the API trusts the `X-User-Id` your server sends.
+- Staff accounts are created with a command, never over HTTP (see section 9).
+
+### Who am I, and settings
+
+| Route              | Notes                                                                                                           |
+| ------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `GET /me`          | `{ user, company }`                                                                                             |
+| `GET /me/settings` | `{ settings }`: the object saved before, or `null`                                                              |
+| `PUT /me/settings` | Body `{ settings: { ... } }`. Any JSON object up to 16 KB: the front owns its shape (tone, accent, starters...) |
+
+### Platform team (`super`)
+
+`GET /companies`, `GET /companies/{id}`, `POST /companies/{id}/approve` (optional body `{ cap: { rpm, monthly_tokens } }`), `POST /companies/{id}/reject` and `/suspend` (body `{ reason }`, up to 300 characters), `POST /companies/{id}/reactivate`, `PUT /companies/{id}/cap` (body `{ cap: { rpm, monthly_tokens } }`), `GET /log` (latest 60 entries `{ id, at, text }`).
+
+### The signed-in company (`company`)
+
+`GET /company`, `POST /company/acknowledge` (clears the one-time `notice`), `POST /company/resubmit` (only when `rejected`), `PUT /company/rules` (body `{ rules: { only_my_business, no_prices, handoff, hide_personal_data, extra }, limits: { rpm, monthly_tokens } }`; limits are clamped under `cap`), `PUT /company/byok` (body `{ provider, model, secret }`), `DELETE /company/byok`.
+
+`rules`, `limits` and `byok` need the company to be `approved` (otherwise `422`). **BYOK today stores only the provider, the model and the last four characters of the key.** The key itself is not kept (it needs the key vault, F2), so chat answers still use the platform's model.
+
+### Platform API keys (both roles)
+
+`GET /keys` (a company sees its own; staff may add `?company_id=`), `POST /keys` (body `{ label }`; staff also send `company_id`), `POST /keys/{id}/revoke`. The response to `POST /keys` is `{ key, secret }`: **the secret is shown once and cannot be read again** (only its SHA-256 is stored). Keys can only be created for `approved` companies.
+
+### Conversations per user
+
+Send `X-User-Id` on the chat routes and each thread is saved under that user:
+
+- `POST /conversations` stores the owner. `GET /conversations` lists the caller's threads, most recently active first: `{ id, title, status, created_at, updated_at }` (`401` without `X-User-Id`).
+- `PATCH /conversations/{id}` with `{ title }` (1 to 120 characters) renames it.
+- Messages, runs, events and cancel of a thread owned by someone else (or by anyone, when the caller sends no `X-User-Id`) answer **404**. Threads created without a user stay reachable without one, as before.
+- There is no delete yet: deleting belongs to the retention and erasure work (F9).
+
+## 8. What the MVP does not have (yet)
 
 | Missing                                    | Planned | Effect on the front                                                       |
 | ------------------------------------------ | ------- | ------------------------------------------------------------------------- |
 | Per-tenant HMAC auth, end-user tokens      | F2      | One shared key; no per-user isolation. Do not expose real user data.      |
 | `Idempotency-Key`                          | F5      | A retried `POST .../messages` creates a second run. Do not auto-retry it. |
-| Rate limits                                | F5      | Debounce sends in the UI                                                  |
+| Rate limits (except login)                 | F5      | Debounce sends in the UI                                                  |
 | Tools (skills), approvals, handoff, memory | F3, F6  | The bot only chats                                                        |
 | OpenAPI document, SDK                      | F5      | This guide is the contract                                                |
 | Message limit                              | -       | 8000 characters per message                                               |
 
-## 8. Backend: running the MVP
+## 9. Backend: running the MVP
 
 ```bash
 cp .env.example .env            # fill API_KEY, GEMINI_API_KEY, CORS_ORIGINS, DATABASE_URL, REDIS_URL
@@ -309,3 +358,15 @@ pnpm worker                     # terminal 2: executes runs and calls Gemini
 ```
 
 The API and the worker are separate processes and **both** must run: the API only accepts messages and streams events; the worker answers. They share Postgres and Redis. `DEFAULT_TENANT_ID` and `DEFAULT_BOT_VERSION_ID` must be the same in both (the defaults already are).
+
+### Create the platform account (once per environment)
+
+Staff accounts are made with a command, not an endpoint. It needs the same `DATABASE_URL` as the API (the migrations create the tables on every start):
+
+```bash
+SUPER_EMAIL=you@example.com SUPER_PASSWORD='a-long-password' \
+DATABASE_URL='<the database URL>' \
+pnpm --filter @chatbot/api create:super
+```
+
+Render's free plan has no shell, so run it from your machine against the Neon URL.

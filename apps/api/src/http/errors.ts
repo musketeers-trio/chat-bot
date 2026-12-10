@@ -9,6 +9,8 @@ export class ApiError extends Error {
 
 const STATUS: Readonly<Record<ErrorCode, number>> = {
   VALIDATION_FAILED: 422,
+  CONFLICT: 409,
+  RATE_LIMIT_EXCEEDED: 429,
   UNAUTHENTICATED: 401,
   RESOURCE_NOT_FOUND: 404,
   RUN_LIMIT_EXCEEDED: 422,

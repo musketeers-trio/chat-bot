@@ -20,6 +20,8 @@ export interface StartConversationDeps {
 export interface StartConversationCommand {
   readonly tenantId: TenantId;
   readonly botVersionId: BotVersionId;
+  /** The console user who owns the thread, when there is one. */
+  readonly userId?: string;
 }
 
 export async function startConversation(
@@ -32,6 +34,7 @@ export async function startConversation(
     botVersionId: command.botVersionId,
     status: "bot",
     createdAt: deps.clock.now(),
+    ...(command.userId === undefined ? {} : { userId: command.userId }),
   };
   try {
     await deps.persistence.withTenant(command.tenantId, (r) =>

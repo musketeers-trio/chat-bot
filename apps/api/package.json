@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "start": "tsx src/main.ts",
     "db:migrate": "tsx src/migrate.ts",
+    "create:super": "tsx src/create-super.ts",
     "start:standalone": "tsx src/migrate.ts && tsx src/main.ts"
   },
   "dependencies": {

@@ -11,4 +11,7 @@ export interface Conversation {
   readonly botVersionId: BotVersionId;
   readonly status: ConversationStatus;
   readonly createdAt: Instant;
+  /** The signed-in console user who owns the thread. Absent on threads made before accounts. */
+  readonly userId?: string;
+  readonly title?: string;
 }

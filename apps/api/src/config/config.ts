@@ -152,3 +152,16 @@ export const loadConfigFromProcess = (): ConfigResult => loadConfig(process.env)
 export function migrationDatabaseUrl(): string | undefined {
   return process.env["DATABASE_MIGRATION_URL"];
 }
+
+/** What the `create:super` command needs: the platform account and the database it goes to. */
+export function superAccountFromProcess(): {
+  email: string;
+  password: string;
+  databaseUrl: string;
+} {
+  return {
+    databaseUrl: process.env["DATABASE_URL"] ?? "",
+    email: process.env["SUPER_EMAIL"] ?? "",
+    password: process.env["SUPER_PASSWORD"] ?? "",
+  };
+}

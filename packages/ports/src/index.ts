@@ -5,3 +5,4 @@ export * from "./persistence";
 export * from "./platform";
 export * from "./queue";
 export * from "./skills";
+export * from "./console";

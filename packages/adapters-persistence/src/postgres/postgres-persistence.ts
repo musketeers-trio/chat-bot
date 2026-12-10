@@ -143,6 +143,27 @@ function toStep(row: StepRow): Step {
   };
 }
 
+interface ConversationRow {
+  id: string;
+  bot_version_id: string;
+  status: Conversation["status"];
+  user_id: string | null;
+  title: string | null;
+  created_ms: string;
+}
+
+const CONVERSATION_COLUMNS = `id, bot_version_id, status, user_id, title, ${MS("created_at")} AS created_ms`;
+
+const toConversation = (tenantId: TenantId, row: ConversationRow): Conversation => ({
+  id: asConversationId(row.id),
+  tenantId,
+  botVersionId: asBotVersionId(row.bot_version_id),
+  status: row.status,
+  createdAt: asInstant(num(row.created_ms)),
+  ...(row.user_id === null ? {} : { userId: row.user_id }),
+  ...(row.title === null ? {} : { title: row.title }),
+});
+
 /**
  * PostgreSQL `Persistence`. `withTenant` opens a transaction and sets `app.tenant_id` with
  * `set_config(..., true)` (the same as `SET LOCAL`), never a session-level setting: a pooled
@@ -167,32 +188,42 @@ function repositoriesFor(tenantId: TenantId, sql: SqlClient): TenantRepositories
   const conversations: ConversationRepository = {
     create: async (c: Conversation) => {
       await sql.query(
-        `INSERT INTO conversations (tenant_id, id, bot_version_id, status, created_at)
-         VALUES ($1, $2, $3, $4, ${TS("$5")})`,
-        [tenantId, c.id, c.botVersionId, c.status, c.createdAt],
+        `INSERT INTO conversations (tenant_id, id, bot_version_id, status, created_at, user_id, title)
+         VALUES ($1, $2, $3, $4, ${TS("$5")}, $6, $7)`,
+        [tenantId, c.id, c.botVersionId, c.status, c.createdAt, c.userId ?? null, c.title ?? null],
       );
     },
     get: async (id) => {
-      const { rows } = await sql.query<{
-        id: string;
-        bot_version_id: string;
-        status: Conversation["status"];
-        created_ms: string;
-      }>(
-        `SELECT id, bot_version_id, status, ${MS("created_at")} AS created_ms
-           FROM conversations WHERE tenant_id = $1 AND id = $2`,
+      const { rows } = await sql.query<ConversationRow>(
+        `SELECT ${CONVERSATION_COLUMNS} FROM conversations WHERE tenant_id = $1 AND id = $2`,
         [tenantId, id],
       );
       const row = rows[0];
-      return row === undefined
-        ? undefined
-        : {
-            id: asConversationId(row.id),
-            tenantId,
-            botVersionId: asBotVersionId(row.bot_version_id),
-            status: row.status,
-            createdAt: asInstant(num(row.created_ms)),
-          };
+      return row === undefined ? undefined : toConversation(tenantId, row);
+    },
+    listByUser: async (userId) => {
+      const { rows } = await sql.query<ConversationRow & { updated_ms: string }>(
+        `SELECT c.id, c.bot_version_id, c.status, c.user_id, c.title,
+                ${MS("c.created_at")} AS created_ms,
+                ${MS("COALESCE(MAX(i.created_at), c.created_at)")} AS updated_ms
+           FROM conversations c
+           LEFT JOIN items i ON i.tenant_id = c.tenant_id AND i.conversation_id = c.id
+          WHERE c.tenant_id = $1 AND c.user_id = $2
+          GROUP BY c.tenant_id, c.id
+          ORDER BY COALESCE(MAX(i.created_at), c.created_at) DESC`,
+        [tenantId, userId],
+      );
+      return rows.map((row) => ({
+        conversation: toConversation(tenantId, row),
+        updatedAt: asInstant(num(row.updated_ms)),
+      }));
+    },
+    rename: async (id, title) => {
+      await sql.query(`UPDATE conversations SET title = $3 WHERE tenant_id = $1 AND id = $2`, [
+        tenantId,
+        id,
+        title,
+      ]);
     },
   };
 

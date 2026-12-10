@@ -1,4 +1,4 @@
-import { asConversationId, asRunId, type TenantId } from "@chatbot/domain";
+import { asConversationId, asInstant, asRunId, type TenantId } from "@chatbot/domain";
 import { describe, expect, it } from "vitest";
 
 import type { Persistence } from "../persistence";
@@ -43,6 +43,58 @@ export function persistenceContract(name: string, create: () => Promise<Persiste
           await r.conversations.create(sampleConversation());
           expect(await r.conversations.get(CONV_1)).toEqual(sampleConversation());
           expect(await r.conversations.get(asConversationId(uuidFor("missing")))).toBeUndefined();
+        });
+      }));
+
+    it("keeps the owner and title of a conversation and lets the title be changed", () =>
+      withHarness(async (p) => {
+        const owned = sampleConversation({
+          userId: "00000000-0000-4000-8000-0000000000a1",
+          title: "First",
+        });
+        await p.withTenant(TENANT_A, async (r) => {
+          await r.conversations.create(owned);
+          expect(await r.conversations.get(CONV_1)).toEqual(owned);
+          await r.conversations.rename(CONV_1, "Renamed");
+          expect(await r.conversations.get(CONV_1)).toEqual({ ...owned, title: "Renamed" });
+        });
+      }));
+
+    it("lists only the user's conversations, most recently active first, within the tenant", () =>
+      withHarness(async (p) => {
+        const ana = "00000000-0000-4000-8000-0000000000a1";
+        const leo = "00000000-0000-4000-8000-0000000000a2";
+        const conv = (name: string, userId: string, createdAt: number) =>
+          sampleConversation({
+            id: asConversationId(uuidFor(name)),
+            userId,
+            createdAt: asInstant(createdAt),
+          });
+        const older = conv("older", ana, 10);
+        const newer = conv("newer", ana, 20);
+        await p.withTenant(TENANT_A, async (r) => {
+          await r.conversations.create(older);
+          await r.conversations.create(newer);
+          await r.conversations.create(conv("leos", leo, 30));
+          expect((await r.conversations.listByUser(ana)).map((s) => s.conversation.id)).toEqual([
+            newer.id,
+            older.id,
+          ]);
+          // A message in the older thread makes it the most recently active.
+          await r.items.append([
+            sampleUserItem("m", "hi", { conversationId: older.id, createdAt: asInstant(99) }),
+          ]);
+          const listed = await r.conversations.listByUser(ana);
+          expect(listed.map((s) => [s.conversation.id, s.updatedAt])).toEqual([
+            [older.id, 99],
+            [newer.id, 20],
+          ]);
+          expect(await r.conversations.listByUser("00000000-0000-4000-8000-0000000000ff")).toEqual(
+            [],
+          );
+        });
+        await p.withTenant(TENANT_B, async (r) => {
+          expect(await r.conversations.listByUser(ana)).toEqual([]);
         });
       }));
 
