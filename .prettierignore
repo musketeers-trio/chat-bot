@@ -5,3 +5,7 @@ pnpm-lock.yaml
 research_notes
 reports
 docs/*.html
+
+# General AI guidelines: protected, agents may not edit or reformat them (ai/rules.md, rule 11).
+# ai/app-logic/ stays checked.
+ai/*.md
