@@ -41,7 +41,7 @@ module.exports = {
       severity: "error",
       comment:
         "Use cases depend on domain and ports only. Never on adapters, frameworks or npm packages.",
-      from: { path: "^packages/application/src", pathNot: "\\.test\\.ts$" },
+      from: { path: "^packages/application/src", pathNot: "\\.(test|testkit)\\.ts$" },
       to: { pathNot: "^packages/(application|domain|ports)/src" },
     },
     {

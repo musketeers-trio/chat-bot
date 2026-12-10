@@ -1,3 +1,9 @@
 packages:
   - "apps/*"
   - "packages/*"
+
+# msgpackr-extract is an optional native accelerator of bullmq; the pure JS fallback is fine.
+allowBuilds:
+  msgpackr-extract: false
+  # esbuild (via tsx) ships its binary as a platform package; its install script is only a check.
+  esbuild: false

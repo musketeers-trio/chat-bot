@@ -1,0 +1,311 @@
+# Frontend integration guide (MVP)
+
+How a web front end talks to the chatbot API. This is the **MVP surface**: one tenant, one bot, one shared API key, Gemini as the model. It is a strict subset of the planned `/api/v1`: routes, envelope and event names will not change when real authentication arrives (F2).
+
+## 1. Ground rules
+
+| Topic      | Rule                                                                                                                                                             |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Base URL   | `https://<host>/api/v1` (local: `http://localhost:3000/api/v1`)                                                                                                  |
+| Auth       | `Authorization: Bearer <API_KEY>` on every route except `GET /health`                                                                                            |
+| Format     | JSON in and out, `Content-Type: application/json`                                                                                                                |
+| Dates      | ISO-8601 UTC, for example `2026-12-10T15:26:18.000Z`                                                                                                             |
+| Casing     | `snake_case` in every JSON field and event                                                                                                                       |
+| CORS       | Only the origins listed in the server's `CORS_ORIGINS` are allowed. Ask the backend to add your dev/prod origin.                                                 |
+| Request id | Send `X-Request-Id` (8 to 64 chars `A-Za-z0-9._-`) or let the server generate one. It is echoed in the header and in `meta.request_id`. Quote it in bug reports. |
+
+> **Security note.** The API key is a shared secret. A key shipped inside a browser bundle is public. For the MVP demo that is accepted; for anything real, call the API from your own backend (BFF) and keep the key there. Per-user end-user tokens arrive in F2.
+
+## 2. Envelope
+
+Success:
+
+```json
+{ "data": {}, "meta": { "request_id": "7424fd3c-4c80-480a-9b6b-3fd9d29b2dc2" } }
+```
+
+Error (the same shape on every route, including unknown routes):
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_FAILED",
+    "message": "text must be a non-empty string ...",
+    "details": { "fields": ["text"] }
+  },
+  "meta": { "request_id": "..." }
+}
+```
+
+`code` is stable and safe to branch on. `message` is for humans and may change.
+
+| HTTP | `code`               | When                                                            |
+| ---- | -------------------- | --------------------------------------------------------------- |
+| 401  | `UNAUTHENTICATED`    | Missing, malformed or wrong key (all answer identically)        |
+| 404  | `RESOURCE_NOT_FOUND` | Unknown route, conversation or run, or an id that is not a UUID |
+| 422  | `VALIDATION_FAILED`  | Bad JSON or bad body. `details.fields` lists the failing fields |
+| 500  | `INTERNAL_ERROR`     | Our fault. Retry later and report the `request_id`              |
+
+Failures of the model itself do **not** come as HTTP errors: the run ends `failed` and carries the error (section 4).
+
+## 3. Endpoints
+
+### `GET /health` (no auth)
+
+`200` `{ "data": { "status": "ok" } }`
+
+### `POST /conversations`
+
+Creates a conversation. No body. `201`:
+
+```json
+{ "data": { "id": "<uuid>", "status": "bot", "created_at": "..." } }
+```
+
+### `POST /conversations/{id}/messages`
+
+Sends a user message. The model is **never** called inside this request: it creates a _run_ that a worker executes. Answer is immediate, `202`:
+
+```json
+{
+  "data": {
+    "run": { "id": "<uuid>", "status": "queued", "conversation_id": "<uuid>" },
+    "message": { "id": "<uuid>" }
+  }
+}
+```
+
+Body: `{ "text": "..." }`, 1 to 8000 characters, not blank. Then open the events stream for `run.id` (section 5).
+
+### `GET /conversations/{id}/messages`
+
+The history, oldest first. Only what a chat UI shows (`user` and `assistant`):
+
+```json
+{
+  "data": [
+    {
+      "id": "<uuid>",
+      "role": "user",
+      "parts": [{ "type": "text", "text": "Hi" }],
+      "run_id": "<uuid>",
+      "created_at": "..."
+    },
+    {
+      "id": "<uuid>",
+      "role": "assistant",
+      "parts": [{ "type": "text", "text": "Hello!" }],
+      "run_id": "<uuid>",
+      "created_at": "..."
+    }
+  ]
+}
+```
+
+`parts` is a list of typed parts, never a bare string. Today only `{ "type": "text", "text" }` is produced; render unknown part types gracefully (skip or show nothing), because `card` and `options` parts are planned.
+
+### `GET /runs/{id}`
+
+```json
+{
+  "data": {
+    "id": "<uuid>",
+    "status": "completed",
+    "conversation_id": "<uuid>",
+    "cancel_requested": false,
+    "error": null,
+    "created_at": "...",
+    "started_at": "...",
+    "finished_at": "..."
+  }
+}
+```
+
+### `POST /runs/{id}/cancel`
+
+Stops a run. Returns the run. Safe to call twice; on a finished run it changes nothing. A queued run becomes `cancelled` at once; a running one is stopped at its next safe point and the **partial answer is kept** in the history. **Closing the stream never cancels a run**: only this call does.
+
+## 4. Run lifecycle
+
+```
+queued -> in_progress -> completed
+                      -> failed       (error is set)
+                      -> cancelled
+```
+
+`requires_action` also exists in the contract (a tool needs approval). The MVP bot has no tools, so you will not see it, but treat it as "not finished, waiting".
+
+Terminal statuses: `completed`, `failed`, `cancelled`.
+
+A failed run has `error: { code, message, details? }`:
+
+| `error.code`               | Meaning                                                                  | Suggested UI                              |
+| -------------------------- | ------------------------------------------------------------------------ | ----------------------------------------- |
+| `LLM_KEY_INVALID`          | The model provider rejected the server's key                             | "Service misconfigured", tell the backend |
+| `LLM_QUOTA_EXCEEDED`       | Provider quota or rate limit                                             | "Busy, try again in a moment"             |
+| `LLM_PROVIDER_UNAVAILABLE` | Provider down or unreachable                                             | "Try again", offer retry                  |
+| `RUN_LIMIT_EXCEEDED`       | Hit a limit; `details.limit` is `max_steps`, `timeout` or `token_budget` | "That took too long, try again"           |
+| `INTERNAL_ERROR`           | Our fault                                                                | "Something went wrong", offer retry       |
+
+## 5. Streaming the answer (SSE)
+
+`GET /runs/{id}/events` returns `text/event-stream`. It replays every event from the start, then follows live events, and ends after the `done` event.
+
+- **Resume**: send `Last-Event-ID: <n>` (or `?last_event_id=<n>`) and you get only events with a greater id. Nothing is lost or repeated. Ids are sequential **per run**.
+- `204 No Content`: the run is finished and its events are gone (retained for about 24 h). Read `GET /runs/{id}` and `GET /conversations/{id}/messages` instead.
+- A `: ping` comment arrives every ~15 s to keep proxies from closing the connection. Ignore it.
+- The server sends `retry: 3000`.
+
+Wire format:
+
+```
+id: 4
+event: message.delta
+data: {"type":"message.delta","step_index":0,"text":"Hello "}
+
+```
+
+### Event catalogue
+
+`data` always has a `type` equal to the `event` name.
+
+| `event`              | Extra fields in `data`                                                          | Use it to                                        |
+| -------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `run.created`        | `bot_version_id`                                                                | Show "thinking"                                  |
+| `run.step.started`   | `step_index`                                                                    | Ignore (or log)                                  |
+| `message.delta`      | `step_index`, `text`                                                            | **Append `text` to the assistant bubble**        |
+| `run.step.completed` | `step_index`, `usage`                                                           | Ignore                                           |
+| `usage`              | `usage: { input_tokens, output_tokens, cached_input_tokens, reasoning_tokens }` | Optional cost display                            |
+| `error`              | `error: { code, message, fault, details? }`                                     | Show the error                                   |
+| `run.completed`      | `status`                                                                        | Mark finished                                    |
+| `run.failed`         | `status`                                                                        | Mark failed (an `error` event comes just before) |
+| `run.cancelled`      | `status`                                                                        | Mark cancelled                                   |
+| `done`               | `status`                                                                        | Last event: close the stream                     |
+
+Also defined for later phases, ignore unknown names safely: `tool_call.delta`, `tool_call.ready`, `tool.result`, `tool.error`, `run.requires_action`.
+
+**Always handle unknown event types by ignoring them.** New ones can appear without a version change.
+
+### Why not `EventSource`
+
+The browser `EventSource` cannot send an `Authorization` header, and putting the key in the URL would leak it into logs. Use `fetch` and read the stream:
+
+```ts
+type RunEvent = { id: number; event: string; data: Record<string, unknown> };
+
+async function* streamRun(
+  baseUrl: string,
+  apiKey: string,
+  runId: string,
+  signal: AbortSignal,
+  lastEventId = 0,
+): AsyncGenerator<RunEvent> {
+  const res = await fetch(`${baseUrl}/runs/${runId}/events`, {
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      ...(lastEventId ? { "Last-Event-ID": String(lastEventId) } : {}),
+    },
+    signal,
+  });
+  if (res.status === 204) return; // finished, nothing to replay
+  if (!res.ok || !res.body) throw new Error(`events failed: ${res.status}`);
+
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    buffer += value;
+    const blocks = buffer.split("\n\n");
+    buffer = blocks.pop() ?? "";
+    for (const block of blocks) {
+      const lines = block.split("\n");
+      const field = (name: string) =>
+        lines
+          .find((l) => l.startsWith(`${name}:`))
+          ?.slice(name.length + 1)
+          .trim();
+      const event = field("event");
+      if (!event) continue; // comment (": ping") or retry line
+      yield { id: Number(field("id")), event, data: JSON.parse(field("data") ?? "{}") };
+      if (event === "done") return;
+    }
+  }
+}
+```
+
+### Putting it together
+
+```ts
+const BASE = "http://localhost:3000/api/v1";
+const headers = { Authorization: `Bearer ${API_KEY}`, "Content-Type": "application/json" };
+
+const conversation = (
+  await (await fetch(`${BASE}/conversations`, { method: "POST", headers })).json()
+).data;
+
+async function send(text: string, onDelta: (t: string) => void) {
+  const res = await fetch(`${BASE}/conversations/${conversation.id}/messages`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ text }),
+  });
+  if (!res.ok) throw (await res.json()).error; // { code, message, details }
+  const runId = (await res.json()).data.run.id;
+
+  let last = 0;
+  const controller = new AbortController();
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    // reconnect on network drop
+    try {
+      for await (const e of streamRun(BASE, API_KEY, runId, controller.signal, last)) {
+        last = e.id;
+        if (e.event === "message.delta") onDelta(String(e.data.text));
+        if (e.event === "error") throw e.data.error;
+      }
+      break; // reached done
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+    }
+  }
+  return runId;
+}
+```
+
+A **Stop** button calls `POST /runs/{id}/cancel`; do not just abort the fetch (that only stops listening).
+
+If you reload the page mid-answer, call `GET /conversations/{id}/messages` for what is already stored and `GET /runs/{id}` to see whether the last run is still going; if it is, reopen the stream (it replays from the start).
+
+## 6. Try it with curl
+
+```bash
+BASE=http://localhost:3000/api/v1; KEY=<API_KEY>
+CONV=$(curl -s -X POST $BASE/conversations -H "Authorization: Bearer $KEY" | jq -r .data.id)
+RUN=$(curl -s -X POST $BASE/conversations/$CONV/messages -H "Authorization: Bearer $KEY" \
+  -H 'Content-Type: application/json' -d '{"text":"Hello"}' | jq -r .data.run.id)
+curl -N $BASE/runs/$RUN/events -H "Authorization: Bearer $KEY"
+```
+
+## 7. What the MVP does not have (yet)
+
+| Missing                                    | Planned | Effect on the front                                                       |
+| ------------------------------------------ | ------- | ------------------------------------------------------------------------- |
+| Per-tenant HMAC auth, end-user tokens      | F2      | One shared key; no per-user isolation. Do not expose real user data.      |
+| `Idempotency-Key`                          | F5      | A retried `POST .../messages` creates a second run. Do not auto-retry it. |
+| Rate limits                                | F5      | Debounce sends in the UI                                                  |
+| Tools (skills), approvals, handoff, memory | F3, F6  | The bot only chats                                                        |
+| OpenAPI document, SDK                      | F5      | This guide is the contract                                                |
+| Message limit                              | -       | 8000 characters per message                                               |
+
+## 8. Backend: running the MVP
+
+```bash
+cp .env.example .env            # fill API_KEY, GEMINI_API_KEY, CORS_ORIGINS, DATABASE_URL, REDIS_URL
+pnpm infra:up                   # Postgres + Redis (needs Docker), or point the URLs to your own
+pnpm db:migrate                 # needs DATABASE_MIGRATION_URL (schema owner)
+pnpm api                        # terminal 1: HTTP API, default port 3000
+pnpm worker                     # terminal 2: executes runs and calls Gemini
+```
+
+The API and the worker are separate processes and **both** must run: the API only accepts messages and streams events; the worker answers. They share Postgres and Redis. `DEFAULT_TENANT_ID` and `DEFAULT_BOT_VERSION_ID` must be the same in both (the defaults already are).

@@ -1,0 +1,97 @@
+import {
+  asItemId,
+  asRunId,
+  domainError,
+  err,
+  ok,
+  type ConversationId,
+  type DomainError,
+  type ItemId,
+  type Result,
+  type Run,
+  type RunId,
+  type TenantId,
+} from "@chatbot/domain";
+import type { Clock, IdGenerator, Persistence, RunQueue } from "@chatbot/ports";
+
+export interface HandleMessageDeps {
+  readonly persistence: Persistence;
+  readonly queue: RunQueue;
+  readonly clock: Clock;
+  readonly ids: IdGenerator;
+}
+
+export interface HandleMessageCommand {
+  readonly tenantId: TenantId;
+  readonly conversationId: ConversationId;
+  readonly text: string;
+}
+
+export interface HandleMessageOutput {
+  readonly runId: RunId;
+  readonly conversationId: ConversationId;
+  readonly userItemId: ItemId;
+  readonly status: "queued";
+}
+
+/**
+ * Message intake (run-lifecycle.md section 3, steps 7 to 12): store the user message, create the
+ * run in `queued` pinned to the conversation's bot version, enqueue it, commit. The model is
+ * never called here. If the queue is down the transaction rolls back, so no orphan run exists.
+ */
+export async function handleMessage(
+  deps: HandleMessageDeps,
+  command: HandleMessageCommand,
+): Promise<Result<HandleMessageOutput, DomainError>> {
+  const text = command.text.trim();
+  if (text.length === 0) {
+    return err(
+      domainError("VALIDATION_FAILED", "The message must not be empty", "tenant", {
+        field: "text",
+      }),
+    );
+  }
+  try {
+    return await deps.persistence.withTenant(command.tenantId, async (repositories) => {
+      const conversation = await repositories.conversations.get(command.conversationId);
+      if (conversation === undefined) {
+        return err(domainError("RESOURCE_NOT_FOUND", "Conversation not found", "tenant"));
+      }
+      const now = deps.clock.now();
+      const runId = asRunId(deps.ids.next());
+      const [item] = await repositories.items.append([
+        {
+          id: asItemId(deps.ids.next()),
+          tenantId: command.tenantId,
+          conversationId: conversation.id,
+          runId,
+          key: `user:${runId}`,
+          createdAt: now,
+          type: "user_message",
+          text,
+        },
+      ]);
+      if (item === undefined) throw new Error("item was not stored");
+      const run: Run = {
+        id: runId,
+        tenantId: command.tenantId,
+        conversationId: conversation.id,
+        botVersionId: conversation.botVersionId,
+        status: "queued",
+        triggerItemId: item.id,
+        cancelRequested: false,
+        createdAt: now,
+      };
+      await repositories.runs.create(run);
+      await deps.queue.enqueue({ tenantId: command.tenantId, runId });
+      return ok({
+        runId,
+        conversationId: conversation.id,
+        userItemId: item.id,
+        status: "queued" as const,
+      });
+    });
+  } catch {
+    return err(domainError("INTERNAL_ERROR", "Could not accept the message", "platform"));
+  }
+}

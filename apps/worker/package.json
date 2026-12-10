@@ -7,7 +7,8 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "start": "tsx src/main.ts"
   },
   "dependencies": {
     "@chatbot/application": "workspace:*",
@@ -19,6 +20,12 @@
     "@chatbot/adapters-persistence": "workspace:*",
     "@chatbot/adapters-queue": "workspace:*",
     "@chatbot/adapters-crypto": "workspace:*",
-    "@chatbot/adapters-observability": "workspace:*"
+    "@chatbot/adapters-observability": "workspace:*",
+    "ioredis": "6.1.1",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.3",
+    "@types/pg": "8.23.1"
   }
 }

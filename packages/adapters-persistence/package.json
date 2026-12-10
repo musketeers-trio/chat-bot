@@ -11,6 +11,12 @@
   },
   "dependencies": {
     "@chatbot/domain": "workspace:*",
-    "@chatbot/ports": "workspace:*"
+    "@chatbot/ports": "workspace:*",
+    "ioredis": "6.1.1",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/pg": "8.23.1",
+    "@electric-sql/pglite": "0.6.3"
   }
 }

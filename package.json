@@ -20,7 +20,11 @@
     "infra:up": "docker compose up -d --wait",
     "infra:down": "docker compose down",
     "infra:reset": "docker compose down -v",
-    "infra:logs": "docker compose logs -f"
+    "infra:logs": "docker compose logs -f",
+    "eval": "vitest run --project @chatbot/evals",
+    "api": "pnpm --filter @chatbot/api start",
+    "worker": "pnpm --filter @chatbot/worker start",
+    "db:migrate": "pnpm --filter @chatbot/api db:migrate"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
@@ -28,6 +32,7 @@
     "dependency-cruiser": "18.9.1",
     "eslint": "10.16.0",
     "prettier": "3.10.2",
+    "tsx": "4.23.15",
     "typescript": "6.0.3",
     "typescript-eslint": "8.75.0",
     "vitest": "5.1.2"
