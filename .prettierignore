@@ -5,3 +5,6 @@ pnpm-lock.yaml
 research_notes
 reports
 docs/*.html
+
+# Protected general guideline files (owned by the user, not reformatted by tooling)
+ai/*.md
