@@ -12,5 +12,8 @@
   "dependencies": {
     "@chatbot/domain": "workspace:*",
     "@chatbot/ports": "workspace:*"
+  },
+  "devDependencies": {
+    "@chatbot/adapters-llm": "workspace:*"
   }
 }

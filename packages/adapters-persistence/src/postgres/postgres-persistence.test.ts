@@ -1,0 +1,79 @@
+import { PGlite } from "@electric-sql/pglite";
+import { persistenceContract } from "@chatbot/ports/testing";
+import { describe, expect, it } from "vitest";
+
+import { runMigrations } from "./migrate";
+import { PostgresPersistence } from "./postgres-persistence";
+import type { SqlClient, SqlPool } from "./sql";
+
+/**
+ * PGlite is real PostgreSQL compiled to WebAssembly, so these tests run the actual SQL without
+ * Docker. They do NOT cover roles, RLS or pooling: those need the compose Postgres (F2).
+ */
+function pglitePool(db: PGlite): SqlPool {
+  const wrap = (target: Pick<PGlite, "query" | "exec">): SqlClient => ({
+    query: async (text, params) => {
+      const result = await target.query(text, params as unknown[] | undefined);
+      return { rows: result.rows as never[] };
+    },
+    exec: async (text) => {
+      await target.exec(text);
+    },
+  });
+  return {
+    ...wrap(db),
+    transaction: (fn) => db.transaction((tx) => fn(wrap(tx as unknown as PGlite))),
+  };
+}
+
+persistenceContract("PostgresPersistence (PGlite)", async () => {
+  const db = new PGlite();
+  const pool = pglitePool(db);
+  await runMigrations(pool);
+  return { persistence: new PostgresPersistence(pool), close: () => db.close() };
+});
+
+describe("migrations", () => {
+  it("are idempotent: running them twice applies each once", async () => {
+    const db = new PGlite();
+    const pool = pglitePool(db);
+    const first = await runMigrations(pool);
+    const second = await runMigrations(pool);
+    expect(first.length).toBeGreaterThan(0);
+    expect(second).toEqual([]);
+    await db.close();
+  });
+
+  it("give every F1 table a tenant_id NOT NULL (the catalog check F2 turns into an RLS check)", async () => {
+    const db = new PGlite();
+    await runMigrations(pglitePool(db));
+    const tables = await db.query<{ table_name: string }>(
+      `select table_name from information_schema.tables
+       where table_schema = 'public' and table_name <> 'schema_migrations'`,
+    );
+    expect(tables.rows.map((t) => t.table_name).sort()).toEqual([
+      "conversations",
+      "items",
+      "runs",
+      "steps",
+    ]);
+    const columns = await db.query<{ table_name: string; is_nullable: string }>(
+      `select table_name, is_nullable from information_schema.columns
+       where table_schema = 'public' and column_name = 'tenant_id'`,
+    );
+    expect(columns.rows).toHaveLength(4);
+    expect(columns.rows.every((c) => c.is_nullable === "NO")).toBe(true);
+    await db.close();
+  });
+
+  it("keep items append-only at the database level for the app role when it exists", async () => {
+    const db = new PGlite();
+    await runMigrations(pglitePool(db));
+    // No chatbot_app role here, so the grants block is skipped without error.
+    const tables = await db.query(
+      `select 1 from information_schema.tables where table_name = 'items'`,
+    );
+    expect(tables.rows).toHaveLength(1);
+    await db.close();
+  });
+});

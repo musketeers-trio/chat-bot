@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@chatbot/domain": "workspace:*",
-    "@chatbot/ports": "workspace:*"
+    "@chatbot/ports": "workspace:*",
+    "bullmq": "6.7.13"
   }
 }

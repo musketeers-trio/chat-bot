@@ -1,0 +1,173 @@
+import { asConversationId, asRunId, type TenantId } from "@chatbot/domain";
+import { describe, expect, it } from "vitest";
+
+import type { Persistence } from "../persistence";
+import {
+  CONV_1,
+  RUN_1,
+  RUN_2,
+  TENANT_A,
+  TENANT_B,
+  sampleConversation,
+  sampleRun,
+  sampleStep,
+  sampleUserItem,
+  uuidFor,
+} from "./builders";
+
+export interface PersistenceHarness {
+  readonly persistence: Persistence;
+  close?(): Promise<void>;
+}
+
+/** Every `Persistence` implementation, in memory or Postgres, must pass this suite. */
+export function persistenceContract(name: string, create: () => Promise<PersistenceHarness>): void {
+  describe(`Persistence contract: ${name}`, () => {
+    async function withHarness(fn: (p: Persistence) => Promise<void>): Promise<void> {
+      const harness = await create();
+      try {
+        await fn(harness.persistence);
+      } finally {
+        await harness.close?.();
+      }
+    }
+    const inTenant = <T>(
+      p: Persistence,
+      tenant: TenantId,
+      fn: Parameters<Persistence["withTenant"]>[1],
+    ) => p.withTenant(tenant, fn) as Promise<T>;
+
+    it("stores and reads a conversation, and returns undefined for an unknown id", () =>
+      withHarness(async (p) => {
+        await p.withTenant(TENANT_A, async (r) => {
+          await r.conversations.create(sampleConversation());
+          expect(await r.conversations.get(CONV_1)).toEqual(sampleConversation());
+          expect(await r.conversations.get(asConversationId(uuidFor("missing")))).toBeUndefined();
+        });
+      }));
+
+    it("appends items in order with sequential positions starting at 1", () =>
+      withHarness(async (p) => {
+        await p.withTenant(TENANT_A, async (r) => {
+          await r.conversations.create(sampleConversation());
+          const stored = await r.items.append([
+            sampleUserItem("a", "one"),
+            sampleUserItem("b", "two"),
+          ]);
+          expect(stored.map((i) => i.sequence)).toEqual([1, 2]);
+          const more = await r.items.append([sampleUserItem("c", "three")]);
+          expect(more.map((i) => i.sequence)).toEqual([3]);
+          const log = await r.items.list(CONV_1);
+          expect(log.map((i) => i.key)).toEqual(["a", "b", "c"]);
+        });
+      }));
+
+    it("does not write an item twice for the same key", () =>
+      withHarness(async (p) => {
+        await p.withTenant(TENANT_A, async (r) => {
+          await r.conversations.create(sampleConversation());
+          const [first] = await r.items.append([sampleUserItem("k", "original")]);
+          const [again] = await r.items.append([sampleUserItem("k", "different text")]);
+          expect(again).toEqual(first);
+          const log = await r.items.list(CONV_1);
+          expect(log).toHaveLength(1);
+          expect(await r.items.findByKey(CONV_1, "k")).toEqual(first);
+          expect(await r.items.findByKey(CONV_1, "nope")).toBeUndefined();
+        });
+      }));
+
+    it("applies a legal transition with its patch and refuses a lost or illegal one", () =>
+      withHarness(async (p) => {
+        await p.withTenant(TENANT_A, async (r) => {
+          await r.conversations.create(sampleConversation());
+          await r.runs.create(sampleRun());
+          const taken = await r.runs.transition(RUN_1, "queued", "take", {
+            startedAt: 5 as never,
+          });
+          expect(taken.ok && taken.value.status).toBe("in_progress");
+          expect(taken.ok && taken.value.startedAt).toBe(5);
+
+          const lost = await r.runs.transition(RUN_1, "queued", "take");
+          expect(lost.ok).toBe(false);
+
+          const illegal = await r.runs.transition(RUN_1, "in_progress", "resume");
+          expect(illegal.ok).toBe(false);
+          expect((await r.runs.get(RUN_1))?.status).toBe("in_progress");
+
+          const failed = await r.runs.transition(RUN_1, "in_progress", "fail", {
+            finishedAt: 9 as never,
+            error: { code: "INTERNAL_ERROR", message: "boom", fault: "platform" },
+          });
+          expect(failed.ok && failed.value.error?.code).toBe("INTERNAL_ERROR");
+          expect(failed.ok && failed.value.finishedAt).toBe(9);
+        });
+      }));
+
+    it("sets the cancel flag on a live run and leaves a terminal run alone", () =>
+      withHarness(async (p) => {
+        await p.withTenant(TENANT_A, async (r) => {
+          await r.conversations.create(sampleConversation());
+          await r.runs.create(sampleRun());
+          expect((await r.runs.requestCancel(RUN_1))?.cancelRequested).toBe(true);
+          await r.runs.create(sampleRun({ id: RUN_2, status: "completed" }));
+          expect((await r.runs.requestCancel(RUN_2))?.cancelRequested).toBe(false);
+          expect(await r.runs.requestCancel(asRunId(uuidFor("unknown")))).toBeUndefined();
+        });
+      }));
+
+    it("saves a step once per index, lists in order and marks completion", () =>
+      withHarness(async (p) => {
+        await p.withTenant(TENANT_A, async (r) => {
+          await r.conversations.create(sampleConversation());
+          await r.runs.create(sampleRun());
+          const first = await r.steps.saveIfAbsent(sampleStep({ index: 0, text: "first" }));
+          const dup = await r.steps.saveIfAbsent(sampleStep({ index: 0, text: "second try" }));
+          expect(dup).toEqual(first);
+          await r.steps.saveIfAbsent(sampleStep({ index: 1 }));
+          await r.steps.markCompleted(RUN_1, 0);
+          const steps = await r.steps.list(RUN_1);
+          expect(steps.map((s) => [s.index, s.status])).toEqual([
+            [0, "completed"],
+            [1, "acting"],
+          ]);
+        });
+      }));
+
+    it("isolates tenants, even when two tenants use the same ids", () =>
+      withHarness(async (p) => {
+        await p.withTenant(TENANT_A, async (r) => {
+          await r.conversations.create(sampleConversation());
+          await r.runs.create(sampleRun());
+          await r.items.append([sampleUserItem("k", "tenant a secret")]);
+        });
+        await p.withTenant(TENANT_B, async (r) => {
+          expect(await r.conversations.get(CONV_1)).toBeUndefined();
+          expect(await r.runs.get(RUN_1)).toBeUndefined();
+          expect(await r.items.list(CONV_1)).toEqual([]);
+          await r.conversations.create(sampleConversation({ tenantId: TENANT_B }));
+          await r.runs.create(sampleRun({ tenantId: TENANT_B }));
+          expect(await r.runs.requestCancel(RUN_1)).toMatchObject({
+            tenantId: TENANT_B,
+          });
+        });
+        await p.withTenant(TENANT_A, async (r) => {
+          expect((await r.runs.get(RUN_1))?.cancelRequested).toBe(false);
+        });
+      }));
+
+    it("rolls back every write when the unit of work throws", () =>
+      withHarness(async (p) => {
+        await expect(
+          inTenant(p, TENANT_A, async (r) => {
+            await r.conversations.create(sampleConversation());
+            await r.runs.create(sampleRun());
+            throw new Error("enqueue failed");
+          }),
+        ).rejects.toThrow("enqueue failed");
+        await p.withTenant(TENANT_A, async (r) => {
+          expect(await r.conversations.get(CONV_1)).toBeUndefined();
+          expect(await r.runs.get(RUN_1)).toBeUndefined();
+        });
+      }));
+  });
+}

@@ -1,0 +1,83 @@
+import { FakeLlmProvider, GeminiProvider, scripts } from "@chatbot/adapters-llm";
+import { PostgresPersistence, RedisEventBus, pgPool } from "@chatbot/adapters-persistence";
+import { BullRunQueue } from "@chatbot/adapters-queue";
+import {
+  createLogger,
+  createNoopTracer,
+  createOtelMeter,
+  startTelemetry,
+} from "@chatbot/adapters-observability";
+import type { RunEngineDeps } from "@chatbot/application";
+import { DEFAULT_RUN_LIMITS, asInstant, type RunConfiguration } from "@chatbot/domain";
+import type { RunConfigurationSource, SkillExecutor } from "@chatbot/ports";
+import { Redis } from "ioredis";
+import { randomUUID } from "node:crypto";
+import pg from "pg";
+
+import type { WorkerConfig } from "../config";
+import { createRunProcessor } from "../processors";
+
+/** F1 has no skills: every call is a tool error, handed to the model as data. F3 replaces this. */
+const noSkills: SkillExecutor = {
+  execute: () =>
+    Promise.resolve({
+      ok: false,
+      error: { code: "skill.error.http", message: "No skills are registered yet" },
+    }),
+};
+
+/** MVP stand-in for the pinned bot version, which F6 will load from the database. */
+const staticConfiguration = (config: WorkerConfig): RunConfigurationSource => ({
+  load: (botVersionId): Promise<RunConfiguration | undefined> =>
+    Promise.resolve({
+      botVersionId,
+      systemPrompt: config.systemPrompt,
+      model: config.llm.provider === "gemini" ? config.llm.model : "fake-model",
+      tools: [],
+    }),
+});
+
+export interface ComposedWorker {
+  start(): Promise<void>;
+  /** Graceful: stop taking jobs, finish the current one, flush telemetry, close connections. */
+  stop(): Promise<void>;
+}
+
+/** The only place adapters are wired for the worker process. Real model providers arrive in F2. */
+export function composeWorker(config: WorkerConfig): ComposedWorker {
+  const telemetry =
+    config.otelEndpoint === undefined
+      ? undefined
+      : startTelemetry({ serviceName: config.otelServiceName, otlpEndpoint: config.otelEndpoint });
+  const logger = createLogger({ level: config.logLevel });
+  const pool = new pg.Pool({ connectionString: config.databaseUrl });
+  const redis = new Redis(config.redisUrl);
+  const queue = new BullRunQueue({ redisUrl: config.redisUrl, concurrency: config.concurrency });
+
+  const engine: RunEngineDeps = {
+    persistence: new PostgresPersistence(pgPool(pool)),
+    llm:
+      config.llm.provider === "gemini"
+        ? new GeminiProvider({ apiKey: config.llm.apiKey })
+        : new FakeLlmProvider(scripts.plainAnswer("This is the fake model.")),
+    skills: noSkills,
+    events: new RedisEventBus(redis),
+    configurations: staticConfiguration(config),
+    clock: { now: () => asInstant(Date.now()) },
+    ids: { next: () => randomUUID() },
+    tracer: telemetry?.tracer ?? createNoopTracer(config.otelServiceName),
+    meter: createOtelMeter(config.otelServiceName),
+    logger,
+    limits: DEFAULT_RUN_LIMITS,
+  };
+
+  return {
+    start: () => queue.start(createRunProcessor(engine)),
+    stop: async () => {
+      await queue.shutdown();
+      await telemetry?.shutdown();
+      await redis.quit();
+      await pool.end();
+    },
+  };
+}

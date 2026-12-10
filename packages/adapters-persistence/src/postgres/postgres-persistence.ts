@@ -1,0 +1,380 @@
+import {
+  asBotVersionId,
+  asCallId,
+  asConversationId,
+  asInstant,
+  asItemId,
+  asRunId,
+  asTenantId,
+  domainError,
+  err,
+  ok,
+  parseItemJson,
+  transitionRun,
+  type Conversation,
+  type DomainError,
+  type Item,
+  type NewItem,
+  type Result,
+  type Run,
+  type Step,
+  type TenantId,
+  type ToolCallRequest,
+  type Usage,
+} from "@chatbot/domain";
+import type {
+  ConversationRepository,
+  ItemRepository,
+  Persistence,
+  RunRepository,
+  StepRepository,
+  TenantRepositories,
+} from "@chatbot/ports";
+
+import type { SqlClient, SqlPool } from "./sql";
+
+const MS = (column: string): string => `(extract(epoch from ${column}) * 1000)::bigint`;
+const TS = (param: string): string => `to_timestamp(${param}::double precision / 1000)`;
+const num = (value: unknown): number => Number(value);
+
+interface ItemRow {
+  id: string;
+  tenant_id: string;
+  conversation_id: string;
+  run_id: string | null;
+  sequence: number;
+  key: string;
+  type: string;
+  body: Record<string, unknown>;
+  created_ms: string;
+}
+
+const ITEM_COLUMNS = `id, tenant_id, conversation_id, run_id, sequence, key, type, body, ${MS("created_at")} AS created_ms`;
+
+function toItem(row: ItemRow): Item {
+  const parsed = parseItemJson({
+    ...row.body,
+    type: row.type,
+    id: row.id,
+    tenantId: row.tenant_id,
+    conversationId: row.conversation_id,
+    ...(row.run_id === null ? {} : { runId: row.run_id }),
+    sequence: row.sequence,
+    key: row.key,
+    createdAt: num(row.created_ms),
+  });
+  if (!parsed.ok) throw new Error(`Stored item ${row.id} is invalid: ${parsed.error.message}`);
+  return parsed.value;
+}
+
+/** Everything of an item that is not a column. */
+const COLUMN_FIELDS = new Set([
+  "id",
+  "tenantId",
+  "conversationId",
+  "runId",
+  "key",
+  "createdAt",
+  "type",
+]);
+
+function itemBody(item: NewItem): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(item).filter(([field]) => !COLUMN_FIELDS.has(field)));
+}
+
+interface RunRow {
+  id: string;
+  tenant_id: string;
+  conversation_id: string;
+  bot_version_id: string;
+  status: Run["status"];
+  trigger_item_id: string;
+  cancel_requested: boolean;
+  created_ms: string;
+  started_ms: string | null;
+  finished_ms: string | null;
+  error: DomainError | null;
+}
+
+const RUN_COLUMNS = `id, tenant_id, conversation_id, bot_version_id, status, trigger_item_id, cancel_requested,
+  ${MS("created_at")} AS created_ms, ${MS("started_at")} AS started_ms, ${MS("finished_at")} AS finished_ms, error`;
+
+function toRun(row: RunRow): Run {
+  return {
+    id: asRunId(row.id),
+    tenantId: asTenantId(row.tenant_id),
+    conversationId: asConversationId(row.conversation_id),
+    botVersionId: asBotVersionId(row.bot_version_id),
+    status: row.status,
+    triggerItemId: asItemId(row.trigger_item_id),
+    cancelRequested: row.cancel_requested,
+    createdAt: asInstant(num(row.created_ms)),
+    ...(row.started_ms === null ? {} : { startedAt: asInstant(num(row.started_ms)) }),
+    ...(row.finished_ms === null ? {} : { finishedAt: asInstant(num(row.finished_ms)) }),
+    ...(row.error === null ? {} : { error: row.error }),
+  };
+}
+
+interface StepRow {
+  tenant_id: string;
+  run_id: string;
+  index: number;
+  status: Step["status"];
+  text: string;
+  tool_calls: { callId: string; skill: string; arguments: ToolCallRequest["arguments"] }[];
+  finish_reason: Step["finishReason"];
+  usage: Usage;
+  created_ms: string;
+}
+
+const STEP_COLUMNS = `tenant_id, run_id, index, status, text, tool_calls, finish_reason, usage, ${MS("created_at")} AS created_ms`;
+
+function toStep(row: StepRow): Step {
+  return {
+    runId: asRunId(row.run_id),
+    tenantId: asTenantId(row.tenant_id),
+    index: row.index,
+    status: row.status,
+    text: row.text,
+    toolCalls: row.tool_calls.map((c) => ({ ...c, callId: asCallId(c.callId) })),
+    finishReason: row.finish_reason,
+    usage: row.usage,
+    createdAt: asInstant(num(row.created_ms)),
+  };
+}
+
+/**
+ * PostgreSQL `Persistence`. `withTenant` opens a transaction and sets `app.tenant_id` with
+ * `set_config(..., true)` (the same as `SET LOCAL`), never a session-level setting: a pooled
+ * connection must not carry one tenant's context to the next request. Every query also filters
+ * by `tenant_id`, so isolation does not depend on RLS alone (RLS is switched on in F2).
+ */
+export class PostgresPersistence implements Persistence {
+  constructor(private readonly pool: SqlPool) {}
+
+  withTenant<T>(
+    tenantId: TenantId,
+    fn: (repositories: TenantRepositories) => Promise<T>,
+  ): Promise<T> {
+    return this.pool.transaction(async (client) => {
+      await client.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
+      return fn(repositoriesFor(tenantId, client));
+    });
+  }
+}
+
+function repositoriesFor(tenantId: TenantId, sql: SqlClient): TenantRepositories {
+  const conversations: ConversationRepository = {
+    create: async (c: Conversation) => {
+      await sql.query(
+        `INSERT INTO conversations (tenant_id, id, bot_version_id, status, created_at)
+         VALUES ($1, $2, $3, $4, ${TS("$5")})`,
+        [tenantId, c.id, c.botVersionId, c.status, c.createdAt],
+      );
+    },
+    get: async (id) => {
+      const { rows } = await sql.query<{
+        id: string;
+        bot_version_id: string;
+        status: Conversation["status"];
+        created_ms: string;
+      }>(
+        `SELECT id, bot_version_id, status, ${MS("created_at")} AS created_ms
+           FROM conversations WHERE tenant_id = $1 AND id = $2`,
+        [tenantId, id],
+      );
+      const row = rows[0];
+      return row === undefined
+        ? undefined
+        : {
+            id: asConversationId(row.id),
+            tenantId,
+            botVersionId: asBotVersionId(row.bot_version_id),
+            status: row.status,
+            createdAt: asInstant(num(row.created_ms)),
+          };
+    },
+  };
+
+  const items: ItemRepository = {
+    append: async (drafts) => {
+      const stored: Item[] = [];
+      const locked = new Set<string>();
+      for (const draft of drafts) {
+        if (!locked.has(draft.conversationId)) {
+          // Serializes appends to one conversation so `sequence` never collides.
+          await sql.query(
+            "SELECT 1 FROM conversations WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+            [tenantId, draft.conversationId],
+          );
+          locked.add(draft.conversationId);
+        }
+        const existing = await sql.query<ItemRow>(
+          `SELECT ${ITEM_COLUMNS} FROM items WHERE tenant_id = $1 AND conversation_id = $2 AND key = $3`,
+          [tenantId, draft.conversationId, draft.key],
+        );
+        if (existing.rows[0] !== undefined) {
+          stored.push(toItem(existing.rows[0]));
+          continue;
+        }
+        const inserted = await sql.query<ItemRow>(
+          `INSERT INTO items (tenant_id, id, conversation_id, run_id, sequence, key, type, body, created_at)
+           VALUES ($1, $2, $3, $4,
+             (SELECT coalesce(max(sequence), 0) + 1 FROM items WHERE tenant_id = $1 AND conversation_id = $3),
+             $5, $6, $7::jsonb, ${TS("$8")})
+           RETURNING ${ITEM_COLUMNS}`,
+          [
+            tenantId,
+            draft.id,
+            draft.conversationId,
+            draft.runId ?? null,
+            draft.key,
+            draft.type,
+            JSON.stringify(itemBody(draft)),
+            draft.createdAt,
+          ],
+        );
+        const row = inserted.rows[0];
+        if (row === undefined) throw new Error("item insert returned no row");
+        stored.push(toItem(row));
+      }
+      return stored;
+    },
+    list: async (conversationId) => {
+      const { rows } = await sql.query<ItemRow>(
+        `SELECT ${ITEM_COLUMNS} FROM items WHERE tenant_id = $1 AND conversation_id = $2 ORDER BY sequence`,
+        [tenantId, conversationId],
+      );
+      return rows.map(toItem);
+    },
+    findByKey: async (conversationId, key) => {
+      const { rows } = await sql.query<ItemRow>(
+        `SELECT ${ITEM_COLUMNS} FROM items WHERE tenant_id = $1 AND conversation_id = $2 AND key = $3`,
+        [tenantId, conversationId, key],
+      );
+      return rows[0] === undefined ? undefined : toItem(rows[0]);
+    },
+  };
+
+  const getRun = async (id: string): Promise<Run | undefined> => {
+    const { rows } = await sql.query<RunRow>(
+      `SELECT ${RUN_COLUMNS} FROM runs WHERE tenant_id = $1 AND id = $2`,
+      [tenantId, id],
+    );
+    return rows[0] === undefined ? undefined : toRun(rows[0]);
+  };
+
+  const runs: RunRepository = {
+    create: async (run) => {
+      await sql.query(
+        `INSERT INTO runs (tenant_id, id, conversation_id, bot_version_id, status, trigger_item_id,
+                           cancel_requested, created_at, started_at, finished_at, error)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, ${TS("$8")},
+                 CASE WHEN $9::bigint IS NULL THEN NULL ELSE ${TS("$9")} END,
+                 CASE WHEN $10::bigint IS NULL THEN NULL ELSE ${TS("$10")} END,
+                 $11::jsonb)`,
+        [
+          tenantId,
+          run.id,
+          run.conversationId,
+          run.botVersionId,
+          run.status,
+          run.triggerItemId,
+          run.cancelRequested,
+          run.createdAt,
+          run.startedAt ?? null,
+          run.finishedAt ?? null,
+          run.error === undefined ? null : JSON.stringify(run.error),
+        ],
+      );
+    },
+    get: getRun,
+    transition: async (id, expected, event, patch): Promise<Result<Run, DomainError>> => {
+      const next = transitionRun(expected, event);
+      if (!next.ok) return next;
+      const { rows } = await sql.query<RunRow>(
+        `UPDATE runs SET status = $4,
+                         started_at = CASE WHEN $5::bigint IS NULL THEN started_at ELSE ${TS("$5")} END,
+                         finished_at = CASE WHEN $6::bigint IS NULL THEN finished_at ELSE ${TS("$6")} END,
+                         error = coalesce($7::jsonb, error)
+          WHERE tenant_id = $1 AND id = $2 AND status = $3
+          RETURNING ${RUN_COLUMNS}`,
+        [
+          tenantId,
+          id,
+          expected,
+          next.value,
+          patch?.startedAt ?? null,
+          patch?.finishedAt ?? null,
+          patch?.error === undefined ? null : JSON.stringify(patch.error),
+        ],
+      );
+      if (rows[0] !== undefined) return ok(toRun(rows[0]));
+      // Compare-and-set lost, or the run does not exist.
+      const current = await getRun(id);
+      return current === undefined
+        ? err(domainError("RESOURCE_NOT_FOUND", "Run not found", "tenant"))
+        : err(
+            domainError(
+              "INVALID_STATE_TRANSITION",
+              "Run is no longer in the expected state",
+              "platform",
+              {
+                expected,
+                actual: current.status,
+              },
+            ),
+          );
+    },
+    requestCancel: async (id) => {
+      const { rows } = await sql.query<RunRow>(
+        `UPDATE runs SET cancel_requested = true
+          WHERE tenant_id = $1 AND id = $2 AND status IN ('queued', 'in_progress', 'requires_action')
+          RETURNING ${RUN_COLUMNS}`,
+        [tenantId, id],
+      );
+      return rows[0] === undefined ? getRun(id) : toRun(rows[0]);
+    },
+  };
+
+  const listSteps = async (runId: string): Promise<readonly Step[]> => {
+    const { rows } = await sql.query<StepRow>(
+      `SELECT ${STEP_COLUMNS} FROM steps WHERE tenant_id = $1 AND run_id = $2 ORDER BY index`,
+      [tenantId, runId],
+    );
+    return rows.map(toStep);
+  };
+
+  const steps: StepRepository = {
+    saveIfAbsent: async (step) => {
+      await sql.query(
+        `INSERT INTO steps (tenant_id, run_id, index, status, text, tool_calls, finish_reason, usage, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8::jsonb, ${TS("$9")})
+         ON CONFLICT (tenant_id, run_id, index) DO NOTHING`,
+        [
+          tenantId,
+          step.runId,
+          step.index,
+          step.status,
+          step.text,
+          JSON.stringify(step.toolCalls),
+          step.finishReason,
+          JSON.stringify(step.usage),
+          step.createdAt,
+        ],
+      );
+      const stored = (await listSteps(step.runId)).find((s) => s.index === step.index);
+      if (stored === undefined) throw new Error("step insert returned no row");
+      return stored;
+    },
+    markCompleted: async (runId, index) => {
+      await sql.query(
+        "UPDATE steps SET status = 'completed' WHERE tenant_id = $1 AND run_id = $2 AND index = $3",
+        [tenantId, runId, index],
+      );
+    },
+    list: listSteps,
+  };
+
+  return { tenantId, conversations, items, runs, steps };
+}
