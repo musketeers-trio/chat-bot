@@ -26,6 +26,11 @@ export interface ApiRuntimeConfig {
   readonly tenantId: TenantId;
   readonly botVersionId: BotVersionId;
   readonly sseHeartbeatMs: number;
+  /**
+   * 32 random bytes, base64: encrypts the companies' provider keys before they reach the database.
+   * Optional so the service still starts without it; saving a key is then refused, never stored plain.
+   */
+  readonly secretsKek?: string;
 }
 
 export type ConfigResult =
@@ -85,6 +90,13 @@ export function loadConfig(env: Env): ConfigResult {
   }
   const sseHeartbeatMs = integer("SSE_HEARTBEAT_MS", 15_000, 10, 120_000);
 
+  // The key that encrypts the companies' provider keys: 32 bytes, base64. Optional, but if it is
+  // set it must be right: a wrong one would silently store keys nobody can open later.
+  const secretsKek = env["SECRETS_KEK"] ?? "";
+  if (secretsKek !== "" && Buffer.from(secretsKek, "base64").length !== 32) {
+    errors.push("SECRETS_KEK must be 32 random bytes, base64 encoded");
+  }
+
   const apiKey = env["API_KEY"] ?? "";
   if (apiKey.length < 24) errors.push("API_KEY must be at least 24 characters");
 
@@ -142,6 +154,7 @@ export function loadConfig(env: Env): ConfigResult {
       tenantId: asTenantId(tenantId),
       botVersionId: asBotVersionId(botVersionId),
       sseHeartbeatMs,
+      ...(secretsKek === "" ? {} : { secretsKek }),
     },
   };
 }

@@ -284,6 +284,21 @@ export class PostgresConsoleStore implements ConsoleStore {
     return rows.map((r) => ({ id: r.id, at: Number(r.at_ms), text: r.text }));
   }
 
+  async getByokSecret(companyId: string): Promise<string | undefined> {
+    const { rows } = await this.pool.query<{ byok_secret: string | null }>(
+      `SELECT byok_secret FROM companies WHERE id = $1`,
+      [companyId],
+    );
+    return rows[0]?.byok_secret ?? undefined;
+  }
+
+  async saveByokSecret(companyId: string, sealed: string | null): Promise<void> {
+    await this.pool.query(`UPDATE companies SET byok_secret = $2 WHERE id = $1`, [
+      companyId,
+      sealed,
+    ]);
+  }
+
   async getSettings(userId: string): Promise<Record<string, unknown> | undefined> {
     const { rows } = await this.pool.query<{ settings: Record<string, unknown> }>(
       `SELECT settings FROM user_settings WHERE user_id = $1`,

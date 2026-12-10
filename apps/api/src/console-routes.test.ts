@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-unnecessary-type-assertion, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-explicit-any, @typescript-eslint/restrict-template-expressions -- res.json() is untyped by design; these tests read response bodies directly */
+import { AesGcmSecretBox } from "@chatbot/adapters-crypto";
 import { createSuperUser, type ConsoleDeps } from "@chatbot/application";
 import { asBotVersionId, asTenantId } from "@chatbot/domain";
 import {
@@ -45,6 +46,7 @@ async function setup() {
       },
       hash: (secret) => `h:${Array.from(secret).reverse().join("")}`,
     },
+    secrets: new AesGcmSecretBox(Buffer.alloc(32, 7).toString("base64")),
     clock: new FakeClock(),
     ids,
   };
@@ -626,5 +628,31 @@ describe("user management over HTTP", () => {
       (await call("POST", "/me/password", { body: { current_password: "x", new_password: "y" } }))
         .status,
     ).toBe(401);
+  });
+});
+
+describe("provider key over HTTP", () => {
+  it("stores the key encrypted, answers with the last four only, and removes it on delete", async () => {
+    const { call, register, rootId, store } = await setup();
+    const ana = await register("Acme", "ana@acme.co");
+    await call("POST", `/companies/${ana.companyId}/approve`, { user: rootId });
+    const saved = await call("PUT", "/company/byok", {
+      user: ana.userId,
+      body: { provider: "google", model: "gemini-3-flash", secret: "AIza-PRIVATE-KEY-9f2c" },
+    });
+    expect(saved.status).toBe(200);
+    expect(saved.json.data.byok).toMatchObject({ provider: "google", last4: "9f2c" });
+    expect(JSON.stringify(saved.json)).not.toContain("PRIVATE");
+
+    const sealed = (await store.getByokSecret(ana.companyId)) ?? "";
+    expect(sealed.startsWith("v1.")).toBe(true);
+    expect(sealed).not.toContain("PRIVATE");
+    for (const read of ["/company", "/companies", "/me"]) {
+      const as = read === "/companies" ? rootId : ana.userId;
+      expect(JSON.stringify((await call("GET", read, { user: as })).json)).not.toContain("PRIVATE");
+    }
+
+    expect((await call("DELETE", "/company/byok", { user: ana.userId })).json.data.byok).toBeNull();
+    expect(await store.getByokSecret(ana.companyId)).toBeUndefined();
   });
 });

@@ -6,6 +6,7 @@ import {
   changeOwnPassword,
   createStaff,
   listUsers,
+  readByokSecret,
   resetPassword,
   setUserDisabled,
   approveCompany,
@@ -31,6 +32,19 @@ import {
   type ConsoleDeps,
 } from "./index";
 
+/** Reversible stand-in for the real cipher: it keeps the owner binding but hides the text. */
+const shift = (text: string, by: number): string =>
+  Array.from(text, (c) => String.fromCharCode(c.charCodeAt(0) + by)).join("");
+const fakeSecretBox = {
+  seal: (plain: string, aad: string): string =>
+    `sealed:${aad}:${encodeURIComponent(shift(plain, 1))}`,
+  open: (sealed: string, aad: string): string => {
+    const [, owner, body] = sealed.split(":");
+    if (owner !== aad) throw new Error("wrong owner");
+    return shift(decodeURIComponent(body ?? ""), -1);
+  },
+};
+
 const fakeHash = (secret: string): string => `hash:${Array.from(secret).reverse().join("")}`;
 
 function setup() {
@@ -48,6 +62,7 @@ function setup() {
       },
       hash: fakeHash,
     },
+    secrets: fakeSecretBox,
     clock: { now: () => (now += 1) as never },
     ids: { next: () => `00000000-0000-4000-8000-${String((n += 1)).padStart(12, "0")}` },
   };
@@ -539,5 +554,57 @@ describe("user management", () => {
     expect((await w.store.listLog(2)).map((l) => l.text)).toContain(
       "ana@acme.co cambió su contraseña",
     );
+  });
+});
+
+describe("provider key (BYOK) in the database", () => {
+  it("stores the key sealed, reads it back for its own company only, and shows only the last four", async () => {
+    const w = await world();
+    await approveCompany(w.deps, w.root, w.acme);
+    await approveCompany(w.deps, w.root, w.nubex);
+    const r = await saveByok(w.deps, w.ana, {
+      provider: "google",
+      model: "gemini-3-flash",
+      secret: " AIza-PRIVATE-9f2c ",
+    });
+    expect(r.ok && r.value.byok).toMatchObject({ provider: "google", last4: "9f2c" });
+
+    const sealed = await w.store.getByokSecret(w.acme);
+    expect(sealed).toBeDefined();
+    expect(sealed).not.toContain("PRIVATE");
+    expect(JSON.stringify(await w.store.getCompany(w.acme))).not.toContain("PRIVATE");
+    expect(await readByokSecret(w.deps, w.acme)).toBe("AIza-PRIVATE-9f2c");
+    expect(await readByokSecret(w.deps, w.nubex)).toBeUndefined();
+
+    // A blob copied onto another company does not open there.
+    await w.store.saveByokSecret(w.nubex, sealed ?? "");
+    await expect(readByokSecret(w.deps, w.nubex)).rejects.toThrow();
+  });
+
+  it("replaces the key on a second save and deletes it when the company removes its provider", async () => {
+    const w = await world();
+    await approveCompany(w.deps, w.root, w.acme);
+    await saveByok(w.deps, w.ana, { provider: "google", model: "m", secret: "first-key-1111" });
+    await saveByok(w.deps, w.ana, { provider: "anthropic", model: "m", secret: "second-key-2222" });
+    expect(await readByokSecret(w.deps, w.acme)).toBe("second-key-2222");
+    await removeByok(w.deps, w.ana);
+    expect(await w.store.getByokSecret(w.acme)).toBeUndefined();
+    expect(await readByokSecret(w.deps, w.acme)).toBeUndefined();
+  });
+
+  it("refuses to save a key when secret storage is not configured, and stores nothing", async () => {
+    const w = await world();
+    await approveCompany(w.deps, w.root, w.acme);
+    const { store, hasher, minter, clock, ids } = w.deps;
+    const noBox = { store, hasher, minter, clock, ids };
+    const r = await saveByok(noBox, w.ana, {
+      provider: "google",
+      model: "m",
+      secret: "never-stored-1234",
+    });
+    expect(!r.ok && r.error.code).toBe("INTERNAL_ERROR");
+    expect(await w.store.getByokSecret(w.acme)).toBeUndefined();
+    expect((await w.store.getCompany(w.acme))?.byok).toBeNull();
+    expect(await readByokSecret(noBox, w.acme)).toBeUndefined();
   });
 });

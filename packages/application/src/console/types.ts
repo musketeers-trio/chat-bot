@@ -5,6 +5,7 @@ import type {
   ConsoleStore,
   IdGenerator,
   PasswordHasher,
+  SecretBox,
   UserRole,
 } from "@chatbot/ports";
 
@@ -14,6 +15,8 @@ export interface ConsoleDeps {
   readonly minter: ApiKeyMinter;
   readonly clock: Clock;
   readonly ids: IdGenerator;
+  /** Encrypts the companies' provider keys. Without it, saving one is refused (never stored plain). */
+  readonly secrets?: SecretBox;
 }
 
 /** Who is acting, already authenticated by the transport. */

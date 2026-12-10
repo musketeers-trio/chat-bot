@@ -107,6 +107,14 @@ export interface ConsoleStore {
   /** Newest first. */
   listLog(limit: number): Promise<readonly LogRecord[]>;
 
+  /**
+   * The company's provider key, already encrypted (see `SecretBox`). Kept apart from the company
+   * record so it can never travel with it. `undefined` when none is stored.
+   */
+  getByokSecret(companyId: string): Promise<string | undefined>;
+  /** Pass `null` to remove it. */
+  saveByokSecret(companyId: string, sealed: string | null): Promise<void>;
+
   getSettings(userId: string): Promise<Record<string, unknown> | undefined>;
   saveSettings(userId: string, settings: Record<string, unknown>): Promise<void>;
 }
@@ -130,4 +138,14 @@ export interface MintedApiKey {
 export interface ApiKeyMinter {
   mint(): MintedApiKey;
   hash(secret: string): string;
+}
+
+/**
+ * Encrypts a secret so it can be stored. `aad` ties the ciphertext to its owner (the company id):
+ * a blob copied to another row does not open. `open` throws when the blob was changed, was sealed
+ * for another owner, or came from another key.
+ */
+export interface SecretBox {
+  seal(plaintext: string, aad: string): string;
+  open(sealed: string, aad: string): string;
 }

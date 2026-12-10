@@ -1,5 +1,7 @@
 # Frontend integration guide (MVP)
 
+> Looking for how a _company_ gets started (sign-up, approval, keys)? See [company-onboarding.md](company-onboarding.md).
+
 How a web front end talks to the chatbot API. This is the **MVP surface**: one tenant, one bot, one shared API key, Gemini as the model. It is a strict subset of the planned `/api/v1`: routes, envelope and event names will not change when real authentication arrives (F2).
 
 ## 1. Ground rules
@@ -321,7 +323,7 @@ Roles: `company` (a company admin) and `super` (platform team). A resource outsi
 
 `GET /company`, `POST /company/acknowledge` (clears the one-time `notice`), `POST /company/resubmit` (only when `rejected`), `PUT /company/rules` (body `{ rules: { only_my_business, no_prices, handoff, hide_personal_data, extra }, limits: { rpm, monthly_tokens } }`; limits are clamped under `cap`), `PUT /company/byok` (body `{ provider, model, secret }`), `DELETE /company/byok`.
 
-`rules`, `limits` and `byok` need the company to be `approved` (otherwise `422`). **BYOK today stores only the provider, the model and the last four characters of the key.** The key itself is not kept (it needs the key vault, F2), so chat answers still use the platform's model.
+`rules`, `limits` and `byok` need the company to be `approved` (otherwise `422`). **BYOK:** the provider key is stored **encrypted** in the database (AES-256-GCM, tied to the company, with the server's `SECRETS_KEK`), and only the provider, the model and the last four characters are ever returned. If the server has no `SECRETS_KEK`, saving a key answers `500` and stores nothing. Today chat answers still use the platform's model: the stored key is not used for calls yet.
 
 ### User management (platform team) and own password
 
