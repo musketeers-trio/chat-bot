@@ -1,6 +1,8 @@
 // Accounts and console data: users, companies, platform API keys, the activity log and each
 // user's settings. These are platform-level records, not tenant rows (no tenant_id, no RLS).
 
+import type { Run } from "@chatbot/domain";
+
 export type UserRole = "super" | "company";
 export type CompanyStatus = "pending" | "approved" | "rejected" | "suspended";
 export type ProviderName = "openai" | "anthropic" | "google";
@@ -149,3 +151,12 @@ export interface SecretBox {
   seal(plaintext: string, aad: string): string;
   open(sealed: string, aad: string): string;
 }
+
+/**
+ * Which company a run belongs to. A thread opened by a console user belongs to that user's
+ * company (`viaConsole`). A thread opened with a company API key lives in a tenant that *is* the
+ * company. A thread with neither (the original MVP chat) belongs to no company.
+ */
+export type CompanyOfRun = (
+  run: Run,
+) => Promise<{ readonly companyId: string; readonly viaConsole: boolean } | undefined>;

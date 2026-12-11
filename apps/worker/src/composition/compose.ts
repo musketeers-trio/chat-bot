@@ -1,5 +1,16 @@
-import { FakeLlmProvider, GeminiProvider, scripts } from "@chatbot/adapters-llm";
-import { PostgresPersistence, RedisEventBus, pgPool } from "@chatbot/adapters-persistence";
+import { AesGcmSecretBox } from "@chatbot/adapters-crypto";
+import {
+  FakeLlmProvider,
+  GeminiProvider,
+  createByokResolver,
+  scripts,
+} from "@chatbot/adapters-llm";
+import {
+  PostgresConsoleStore,
+  PostgresPersistence,
+  RedisEventBus,
+  pgPool,
+} from "@chatbot/adapters-persistence";
 import { BullRunQueue } from "@chatbot/adapters-queue";
 import {
   createLogger,
@@ -54,12 +65,24 @@ export function composeWorker(config: WorkerConfig): ComposedWorker {
   const redis = new Redis(config.redisUrl);
   const queue = new BullRunQueue({ redisUrl: config.redisUrl, concurrency: config.concurrency });
 
+  const persistence = new PostgresPersistence(pgPool(pool));
+  const platformLlm =
+    config.llm.provider === "gemini"
+      ? new GeminiProvider({ apiKey: config.llm.apiKey })
+      : new FakeLlmProvider(scripts.plainAnswer("This is the fake model."));
+
   const engine: RunEngineDeps = {
-    persistence: new PostgresPersistence(pgPool(pool)),
-    llm:
-      config.llm.provider === "gemini"
-        ? new GeminiProvider({ apiKey: config.llm.apiKey })
-        : new FakeLlmProvider(scripts.plainAnswer("This is the fake model.")),
+    persistence,
+    llm: platformLlm,
+    // Each run uses its company's own provider key when it has one (same rule as the API).
+    resolveLlm: createByokResolver({
+      persistence,
+      store: new PostgresConsoleStore(pgPool(pool)),
+      ...(config.secretsKek === undefined
+        ? {}
+        : { secrets: new AesGcmSecretBox(config.secretsKek) }),
+      platform: platformLlm,
+    }),
     skills: noSkills,
     events: new RedisEventBus(redis),
     configurations: staticConfiguration(config),

@@ -1,8 +1,19 @@
-import { InMemoryConsoleStore, fakePasswordHasher } from "@chatbot/ports/testing";
+import type { SkillInvocation, SkillInvocationResult } from "@chatbot/ports";
+import {
+  InMemoryConsoleStore,
+  InMemorySkillRegistry,
+  fakePasswordHasher,
+} from "@chatbot/ports/testing";
 import { describe, expect, it } from "vitest";
 
 import {
   acknowledgeNotice,
+  createSkill,
+  deleteSkill,
+  listSkills,
+  rotateSkillSecret,
+  testSkill,
+  updateSkill,
   changeOwnPassword,
   createStaff,
   listUsers,
@@ -47,8 +58,19 @@ const fakeSecretBox = {
 
 const fakeHash = (secret: string): string => `hash:${Array.from(secret).reverse().join("")}`;
 
+const invocations: SkillInvocation[] = [];
+const okInvocation = (): SkillInvocationResult => ({
+  outcome: { ok: true, data: { id: 7 } },
+  status: 201,
+  durationMs: 12,
+  excerpt: '{"id":7}',
+});
+let nextInvocation = okInvocation;
+
 function setup() {
   let n = 0;
+  invocations.length = 0;
+  nextInvocation = okInvocation;
   let now = 1_000;
   const store = new InMemoryConsoleStore();
   const deps: ConsoleDeps = {
@@ -63,6 +85,16 @@ function setup() {
       hash: fakeHash,
     },
     secrets: fakeSecretBox,
+    skills: {
+      registry: new InMemorySkillRegistry(),
+      secretGenerator: { generate: () => `whsec_fake${String((n += 1))}` },
+      invoker: {
+        invoke: (call: SkillInvocation): Promise<SkillInvocationResult> => {
+          invocations.push(call);
+          return Promise.resolve(nextInvocation());
+        },
+      },
+    },
     clock: { now: () => (now += 1) as never },
     ids: { next: () => `00000000-0000-4000-8000-${String((n += 1)).padStart(12, "0")}` },
   };
@@ -606,5 +638,242 @@ describe("provider key (BYOK) in the database", () => {
     expect(await w.store.getByokSecret(w.acme)).toBeUndefined();
     expect((await w.store.getCompany(w.acme))?.byok).toBeNull();
     expect(await readByokSecret(noBox, w.acme)).toBeUndefined();
+  });
+});
+
+describe("skills", () => {
+  const schema = {
+    type: "object",
+    additionalProperties: false,
+    properties: { address: { type: "string" }, notes: { type: ["string", "null"] } },
+    required: ["address", "notes"],
+  };
+  const good = {
+    slug: "crear_servicio",
+    description:
+      "Crea un servicio en SOS. Úsala cuando la persona pida una grúa y ya dé su dirección. No la uses para consultar.",
+    url: "https://sos.example.com/hooks/crear",
+    inputSchema: schema,
+  };
+
+  async function approved() {
+    const w = await world();
+    await approveCompany(w.deps, w.root, w.acme);
+    await approveCompany(w.deps, w.root, w.nubex);
+    return w;
+  }
+
+  it("registers a skill: secret shown once and stored sealed, version 1, enabled, default timeout", async () => {
+    const w = await approved();
+    const r = await createSkill(w.deps, w.ana, good);
+    expect(r.ok && r.value.secret).toMatch(/^whsec_fake/);
+    expect(r.ok && r.value.skill).toMatchObject({
+      slug: "crear_servicio",
+      version: 1,
+      enabled: true,
+      timeoutMs: 5_000,
+      idempotent: false,
+      companyId: w.acme,
+    });
+    expect(r.ok && r.value.advice).toEqual([]);
+    const stored = await w.deps.skills?.registry.findBySlug(w.acme, "crear_servicio");
+    expect(stored?.sealedSecret).not.toContain("whsec_fake");
+    expect(fakeSecretBox.open(stored?.sealedSecret ?? "", stored?.id ?? "")).toBe(
+      r.ok ? r.value.secret : "?",
+    );
+    expect((await w.store.listLog(2)).map((l) => l.text)).toContain(
+      "Acme registró la skill crear_servicio",
+    );
+  });
+
+  it("advises on a thin description without refusing it", async () => {
+    const w = await approved();
+    const r = await createSkill(w.deps, w.ana, { ...good, description: "Crea un servicio." });
+    expect(r.ok && r.value.advice).toHaveLength(1);
+  });
+
+  it("refuses bad input and names the field", async () => {
+    const w = await approved();
+    const cases: [Partial<typeof good> & { timeoutMs?: number }, string][] = [
+      [{ slug: "Crear Servicio" }, "slug"],
+      [{ slug: "a__b" }, "slug"],
+      [{ description: "corta" }, "description"],
+      [{ url: "http://sos.example.com/x" }, "url"],
+      [{ url: "https://localhost/x" }, "url"],
+      [{ url: "https://intranet.internal/x" }, "url"],
+      [{ url: "https://user:pass@sos.example.com/x" }, "url"],
+      [{ url: "https://" }, "url"],
+      [{ url: "not a url" }, "url"],
+      [{ timeoutMs: 100 }, "timeout_ms"],
+      [{ timeoutMs: 60_000 }, "timeout_ms"],
+    ];
+    for (const [patch, field] of cases) {
+      const r = await createSkill(w.deps, w.ana, { ...good, ...patch });
+      expect([JSON.stringify(patch), !r.ok && r.error.code, !r.ok && r.error.details]).toEqual([
+        JSON.stringify(patch),
+        "VALIDATION_FAILED",
+        { fields: [field] },
+      ]);
+    }
+    expect(await w.deps.skills?.registry.list(w.acme)).toEqual([]);
+  });
+
+  it("refuses a schema outside the strict subset and lists why", async () => {
+    const w = await approved();
+    const r = await createSkill(w.deps, w.ana, {
+      ...good,
+      inputSchema: { ...schema, required: ["address"] },
+    });
+    expect(!r.ok && r.error).toMatchObject({
+      code: "VALIDATION_FAILED",
+      details: { fields: ["input_schema"] },
+    });
+    expect(!r.ok && JSON.stringify(r.error.details)).toContain("missing: notes");
+  });
+
+  it("refuses a repeated name with CONFLICT, and only a company that is active, and not staff", async () => {
+    const w = await approved();
+    await createSkill(w.deps, w.ana, good);
+    const dup = await createSkill(w.deps, w.ana, good);
+    expect(!dup.ok && dup.error.code).toBe("CONFLICT");
+    expect((await createSkill(w.deps, w.leo, good)).ok).toBe(true); // another company, same name
+    const staff = await createSkill(w.deps, w.root, good);
+    expect(!staff.ok && staff.error.code).toBe("RESOURCE_NOT_FOUND");
+
+    const fresh = await world();
+    const pending = await createSkill(fresh.deps, fresh.ana, good);
+    expect(!pending.ok && pending.error.code).toBe("VALIDATION_FAILED");
+  });
+
+  it("limits a company to 50 skills", async () => {
+    const w = await approved();
+    for (let i = 0; i < 50; i += 1)
+      expect((await createSkill(w.deps, w.ana, { ...good, slug: `skill_${String(i)}` })).ok).toBe(
+        true,
+      );
+    const over = await createSkill(w.deps, w.ana, { ...good, slug: "one_more" });
+    expect(!over.ok && over.error.code).toBe("VALIDATION_FAILED");
+  });
+
+  it("lists only the company's own skills", async () => {
+    const w = await approved();
+    await createSkill(w.deps, w.ana, good);
+    await createSkill(w.deps, w.leo, { ...good, slug: "otra" });
+    const mine = await listSkills(w.deps, w.ana);
+    expect(mine.ok && mine.value.map((s) => s.slug)).toEqual(["crear_servicio"]);
+  });
+
+  it("bumps the version when what the assistant sees or calls changes, not when it is switched off", async () => {
+    const w = await approved();
+    const made = await createSkill(w.deps, w.ana, good);
+    if (!made.ok) throw new Error("setup failed");
+    const id = made.value.skill.id;
+    const off = await updateSkill(w.deps, w.ana, id, { enabled: false });
+    expect(off.ok && [off.value.skill.enabled, off.value.skill.version]).toEqual([false, 1]);
+    const same = await updateSkill(w.deps, w.ana, id, { description: good.description });
+    expect(same.ok && same.value.skill.version).toBe(1);
+    const edited = await updateSkill(w.deps, w.ana, id, {
+      url: "https://sos.example.com/v2",
+      timeoutMs: 9_000,
+      idempotent: true,
+    });
+    expect(edited.ok && edited.value.skill).toMatchObject({
+      version: 2,
+      url: "https://sos.example.com/v2",
+      timeoutMs: 9_000,
+      idempotent: true,
+      enabled: false,
+    });
+    const bad = await updateSkill(w.deps, w.ana, id, { url: "http://insecure.example.com" });
+    expect(!bad.ok && bad.error.code).toBe("VALIDATION_FAILED");
+    expect((await w.deps.skills?.registry.get(w.acme, id))?.version).toBe(2);
+  });
+
+  it("never lets one company change, rotate, delete or test another's skill", async () => {
+    const w = await approved();
+    const made = await createSkill(w.deps, w.ana, good);
+    if (!made.ok) throw new Error("setup failed");
+    const id = made.value.skill.id;
+    for (const r of [
+      await updateSkill(w.deps, w.leo, id, { enabled: false }),
+      await rotateSkillSecret(w.deps, w.leo, id),
+      await deleteSkill(w.deps, w.leo, id),
+      await testSkill(w.deps, w.leo, id, { address: "x", notes: null }),
+    ]) {
+      expect(!r.ok && r.error.code).toBe("RESOURCE_NOT_FOUND");
+    }
+    expect(await w.deps.skills?.registry.get(w.acme, id)).toBeDefined();
+  });
+
+  it("rotates the signing secret: a new one is shown once and the old one stops opening", async () => {
+    const w = await approved();
+    const made = await createSkill(w.deps, w.ana, good);
+    if (!made.ok) throw new Error("setup failed");
+    const rotated = await rotateSkillSecret(w.deps, w.ana, made.value.skill.id);
+    expect(rotated.ok && rotated.value.secret).not.toBe(made.value.secret);
+    const stored = await w.deps.skills?.registry.get(w.acme, made.value.skill.id);
+    expect(fakeSecretBox.open(stored?.sealedSecret ?? "", made.value.skill.id)).toBe(
+      rotated.ok ? rotated.value.secret : "?",
+    );
+  });
+
+  it("deletes a skill, even from a company that was suspended", async () => {
+    const w = await approved();
+    const made = await createSkill(w.deps, w.ana, good);
+    if (!made.ok) throw new Error("setup failed");
+    await suspendCompany(w.deps, w.root, w.acme, "x");
+    expect((await deleteSkill(w.deps, w.ana, made.value.skill.id)).ok).toBe(true);
+    expect(await w.deps.skills?.registry.list(w.acme)).toEqual([]);
+    expect((await createSkill(w.deps, w.ana, good)).ok).toBe(false);
+  });
+
+  it("tests a skill: checks the arguments, signs with the real secret in test mode, reports the answer", async () => {
+    const w = await approved();
+    const made = await createSkill(w.deps, w.ana, good);
+    if (!made.ok) throw new Error("setup failed");
+    const id = made.value.skill.id;
+
+    const wrong = await testSkill(w.deps, w.ana, id, { address: 5 });
+    expect(!wrong.ok && wrong.error.code).toBe("VALIDATION_FAILED");
+    expect(!wrong.ok && JSON.stringify(wrong.error.details)).toContain(
+      "$.address: must be a string",
+    );
+    expect(invocations).toHaveLength(0);
+    const notObject = await testSkill(w.deps, w.ana, id, "x");
+    expect(!notObject.ok && notObject.error.code).toBe("VALIDATION_FAILED");
+
+    const r = await testSkill(w.deps, w.ana, id, { address: "Calle 1", notes: null });
+    expect(r.ok && r.value).toEqual({ ok: true, status: 201, durationMs: 12, message: '{"id":7}' });
+    expect(invocations[0]).toMatchObject({
+      url: good.url,
+      slug: "crear_servicio",
+      version: 1,
+      mode: "test",
+      idempotent: false,
+      secret: made.value.secret,
+      arguments: { address: "Calle 1", notes: null },
+    });
+    expect(invocations[0]?.callId).toMatch(/^test_/);
+  });
+
+  it("reports why a test failed, in words the company can act on", async () => {
+    const w = await approved();
+    const made = await createSkill(w.deps, w.ana, good);
+    if (!made.ok) throw new Error("setup failed");
+    nextInvocation = () => ({
+      outcome: {
+        ok: false,
+        error: { code: "skill.error.http", message: "Your endpoint answered 500" },
+      },
+      status: 500,
+      durationMs: 30,
+    });
+    const r = await testSkill(w.deps, w.ana, made.value.skill.id, { address: "x", notes: null });
+    expect(r.ok && r.value).toEqual({
+      ok: false,
+      status: 500,
+      durationMs: 30,
+      message: "Your endpoint answered 500",
+    });
   });
 });

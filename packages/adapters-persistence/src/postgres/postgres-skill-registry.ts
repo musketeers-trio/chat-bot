@@ -1,0 +1,140 @@
+import type { JsonObject } from "@chatbot/domain";
+import type { SkillRecord, SkillRegistry } from "@chatbot/ports";
+
+import type { SqlPool } from "./sql";
+
+const MS = (column: string): string => `(extract(epoch from ${column}) * 1000)::bigint`;
+const TS = (param: string): string => `to_timestamp(${param}::double precision / 1000)`;
+const UNIQUE_VIOLATION = "23505";
+
+interface Row {
+  id: string;
+  company_id: string;
+  slug: string;
+  description: string;
+  url: string;
+  input_schema: JsonObject;
+  timeout_ms: number;
+  idempotent: boolean;
+  enabled: boolean;
+  version: number;
+  signing_secret: string;
+  created_ms: string;
+  updated_ms: string;
+}
+
+const COLUMNS = `id, company_id, slug, description, url, input_schema, timeout_ms, idempotent, enabled,
+  version, signing_secret, ${MS("created_at")} AS created_ms, ${MS("updated_at")} AS updated_ms`;
+
+const toSkill = (r: Row): SkillRecord => ({
+  id: r.id,
+  companyId: r.company_id,
+  slug: r.slug,
+  description: r.description,
+  url: r.url,
+  inputSchema: r.input_schema,
+  timeoutMs: r.timeout_ms,
+  idempotent: r.idempotent,
+  enabled: r.enabled,
+  version: r.version,
+  sealedSecret: r.signing_secret,
+  createdAt: Number(r.created_ms),
+  updatedAt: Number(r.updated_ms),
+});
+
+/** Skills in PostgreSQL. Every query is scoped by company, so one company cannot reach another's. */
+export class PostgresSkillRegistry implements SkillRegistry {
+  constructor(private readonly pool: SqlPool) {}
+
+  async list(companyId: string): Promise<readonly SkillRecord[]> {
+    const { rows } = await this.pool.query<Row>(
+      `SELECT ${COLUMNS} FROM skills WHERE company_id = $1 ORDER BY slug`,
+      [companyId],
+    );
+    return rows.map(toSkill);
+  }
+
+  async listEnabled(companyId: string): Promise<readonly SkillRecord[]> {
+    const { rows } = await this.pool.query<Row>(
+      `SELECT ${COLUMNS} FROM skills WHERE company_id = $1 AND enabled ORDER BY slug`,
+      [companyId],
+    );
+    return rows.map(toSkill);
+  }
+
+  async get(companyId: string, id: string): Promise<SkillRecord | undefined> {
+    const { rows } = await this.pool.query<Row>(
+      `SELECT ${COLUMNS} FROM skills WHERE company_id = $1 AND id = $2`,
+      [companyId, id],
+    );
+    return rows[0] === undefined ? undefined : toSkill(rows[0]);
+  }
+
+  async findBySlug(companyId: string, slug: string): Promise<SkillRecord | undefined> {
+    const { rows } = await this.pool.query<Row>(
+      `SELECT ${COLUMNS} FROM skills WHERE company_id = $1 AND slug = $2`,
+      [companyId, slug],
+    );
+    return rows[0] === undefined ? undefined : toSkill(rows[0]);
+  }
+
+  async insert(s: SkillRecord): Promise<"created" | "slug_taken"> {
+    try {
+      await this.pool.query(
+        `INSERT INTO skills (id, company_id, slug, description, url, input_schema, timeout_ms, idempotent,
+                             enabled, version, signing_secret, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, ${TS("$12")}, ${TS("$13")})`,
+        [
+          s.id,
+          s.companyId,
+          s.slug,
+          s.description,
+          s.url,
+          JSON.stringify(s.inputSchema),
+          s.timeoutMs,
+          s.idempotent,
+          s.enabled,
+          s.version,
+          s.sealedSecret,
+          s.createdAt,
+          s.updatedAt,
+        ],
+      );
+      return "created";
+    } catch (error) {
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        (error as { code?: string }).code === UNIQUE_VIOLATION
+      ) {
+        return "slug_taken";
+      }
+      throw error;
+    }
+  }
+
+  async update(s: SkillRecord): Promise<void> {
+    await this.pool.query(
+      `UPDATE skills SET description = $3, url = $4, input_schema = $5, timeout_ms = $6, idempotent = $7,
+                         enabled = $8, version = $9, signing_secret = $10, updated_at = ${TS("$11")}
+        WHERE company_id = $1 AND id = $2`,
+      [
+        s.companyId,
+        s.id,
+        s.description,
+        s.url,
+        JSON.stringify(s.inputSchema),
+        s.timeoutMs,
+        s.idempotent,
+        s.enabled,
+        s.version,
+        s.sealedSecret,
+        s.updatedAt,
+      ],
+    );
+  }
+
+  async delete(companyId: string, id: string): Promise<void> {
+    await this.pool.query(`DELETE FROM skills WHERE company_id = $1 AND id = $2`, [companyId, id]);
+  }
+}

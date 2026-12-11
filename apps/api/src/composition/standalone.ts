@@ -1,4 +1,9 @@
-import { FakeLlmProvider, GeminiProvider, scripts } from "@chatbot/adapters-llm";
+import {
+  FakeLlmProvider,
+  GeminiProvider,
+  createByokResolver,
+  scripts,
+} from "@chatbot/adapters-llm";
 import { createNoopTracer, createOtelMeter } from "@chatbot/adapters-observability";
 import { MemoryEventBus } from "@chatbot/adapters-persistence";
 import { MemoryRunQueue } from "@chatbot/adapters-queue";
@@ -66,6 +71,17 @@ export function createStandalone(deps: StandaloneDeps): StandaloneRuntime {
   const engine: RunEngineDeps = {
     persistence: deps.persistence,
     llm: deps.llm,
+    // With accounts, each run uses its company's own provider key (see createByokResolver).
+    ...(deps.console === undefined
+      ? {}
+      : {
+          resolveLlm: createByokResolver({
+            persistence: deps.persistence,
+            store: deps.console.store,
+            ...(deps.console.secrets === undefined ? {} : { secrets: deps.console.secrets }),
+            platform: deps.llm,
+          }),
+        }),
     skills: noSkills,
     events,
     configurations,

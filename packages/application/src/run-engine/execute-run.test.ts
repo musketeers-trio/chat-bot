@@ -1,5 +1,5 @@
-import { scripts } from "@chatbot/adapters-llm/fake";
-import { asRunId, asTenantId } from "@chatbot/domain";
+import { FakeLlmProvider, scripts } from "@chatbot/adapters-llm/fake";
+import { asRunId, asTenantId, domainError } from "@chatbot/domain";
 import type { LlmProvider, LlmRequest, LlmStreamPart } from "@chatbot/ports";
 import { describe, expect, it } from "vitest";
 
@@ -569,5 +569,86 @@ describe("executeRun: observability", () => {
     expect(w.meter.events.map((e) => e.type)).toEqual(
       expect.arrayContaining(["tokens", "step.latency", "run.outcome"]),
     );
+  });
+});
+
+describe("executeRun: provider chosen per run", () => {
+  const spy = (id: string, inner: LlmProvider, seen: LlmRequest[]): LlmProvider => ({
+    id,
+    capabilities: (m) => inner.capabilities(m),
+    stream: (request): AsyncIterable<LlmStreamPart> => {
+      seen.push(request);
+      return inner.stream(request);
+    },
+  });
+
+  it("uses the provider and model the resolver picks, and leaves the default one unused", async () => {
+    const platformSeen: LlmRequest[] = [];
+    const companySeen: LlmRequest[] = [];
+    const w = createWorld({
+      script: scripts.plainAnswer("from the platform"),
+      wrapLlm: (inner) => spy("platform", inner, platformSeen),
+    });
+    const company = spy(
+      "company",
+      new FakeLlmProvider(scripts.plainAnswer("from the company")),
+      companySeen,
+    );
+    const runId = await w.send(await w.conversation(), "hi");
+    const asked: string[] = [];
+    const deps = {
+      ...w.deps,
+      resolveLlm: (run: { tenantId: string; conversationId: string }) => {
+        asked.push(`${run.tenantId}/${run.conversationId}`);
+        return Promise.resolve({
+          ok: true as const,
+          value: { llm: company, model: "company-model" },
+        });
+      },
+    };
+    expect(await w.execute(runId, deps)).toEqual({ kind: "completed" });
+    expect(platformSeen).toHaveLength(0);
+    expect(companySeen[0]).toMatchObject({ model: "company-model" });
+    expect(asked).toHaveLength(1);
+  });
+
+  it("keeps the bot version's model when the resolver does not pick one", async () => {
+    const seen: LlmRequest[] = [];
+    const w = createWorld({ script: scripts.plainAnswer("ok") });
+    const runId = await w.send(await w.conversation(), "hi");
+    const deps = {
+      ...w.deps,
+      resolveLlm: () =>
+        Promise.resolve({ ok: true as const, value: { llm: spy("c", w.deps.llm, seen) } }),
+    };
+    await w.execute(runId, deps);
+    expect(seen[0]).toMatchObject({ model: "fake-model" });
+  });
+
+  it("fails the run with the resolver's error, without calling any model", async () => {
+    const seen: LlmRequest[] = [];
+    const w = createWorld({
+      script: scripts.plainAnswer("never"),
+      wrapLlm: (inner) => spy("platform", inner, seen),
+    });
+    const runId = await w.send(await w.conversation(), "hi");
+    const deps = {
+      ...w.deps,
+      resolveLlm: () =>
+        Promise.resolve({
+          ok: false as const,
+          error: domainError("LLM_NOT_CONFIGURED", "Connect your AI provider", "tenant"),
+        }),
+    };
+    expect(await w.execute(runId, deps)).toEqual({ kind: "failed" });
+    expect(seen).toHaveLength(0);
+    const run = await w.run(runId);
+    expect(run?.error).toMatchObject({ code: "LLM_NOT_CONFIGURED", fault: "tenant" });
+    expect((await w.eventsOf(runId)).map((e) => e.type)).toEqual([
+      "run.created",
+      "error",
+      "run.failed",
+      "done",
+    ]);
   });
 });

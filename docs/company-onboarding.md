@@ -2,6 +2,8 @@
 
 For the people at a company that wants to use the assistant, and for the Musk team that approves it. This describes what works **today**. Anything that does not work yet is marked **Not available yet**, so nobody builds on it by mistake.
 
+There are two ways to use it: the **console** (a web app, for people) and the **API** (for your own app or server, with your API key).
+
 `<console>` below is the address of the web console (the front).
 
 ## The path in one look
@@ -10,9 +12,10 @@ For the people at a company that wants to use the assistant, and for the Musk te
 1. Sign up            ->  company is "in review"
 2. Musk team approves ->  console opens
 3. Create an API key  ->  shown once, copy it
-4. Connect your AI provider (optional today)
-5. Set rules and limits
+4. Connect your AI provider (Google today)
+5. Set rules and limits (saved; not enforced yet)
 6. Try the chat       ->  <console>/
+7. Call the API from your app with your key
 ```
 
 ## 1. Sign up
@@ -56,18 +59,24 @@ Rules for keys:
 - Keep them on your **server**. Never in a web page, a mobile app or a public repository.
 - The Musk team can also issue you a first key when it approves you. You will see it in the same list.
 
-> **Not available yet: calling the API with this key.** The key is issued, listed and can be revoked, but the API does not accept it for requests yet. Right now the API only accepts the shared key of the Musk console, so a request made with a company key answers `401`. Per-company authentication is the next step; until it ships there is nothing to integrate against from your own server. The example `curl` shown in the console's Keys tab is a placeholder of that future call, not a working endpoint.
+The key works as a Bearer token on the API (section 7). It stops working at once if you revoke it, or if your company is suspended.
 
-## 4. Connect your AI provider (optional today)
+## 4. Connect your AI provider
 
 Console, **Tu IA** section. You use your own account with the model provider, so the usage is billed to you.
 
-1. Choose the provider (OpenAI, Anthropic or Google) and a model.
-2. Paste your provider key and save.
-3. The key is stored **encrypted** in the database. The console shows only the provider, the model and the last four characters, and never the key again.
-4. To change it, paste a new one. To remove it, use the remove button; the stored key is deleted.
+1. Choose the provider and a model, paste your provider key and save.
+2. The key is stored **encrypted** in the database. The console shows only the provider, the model and the last four characters, and never the key again.
+3. To change it, paste a new one. To remove it, use the remove button; the stored key is deleted.
 
-> **Not used for answers yet.** Today the assistant answers with the platform's own model. Your key is stored safely but is not used to generate replies until that is built. Only the Google adapter exists on the server, so providers other than Google will need work before they can be used.
+Which provider answers depends on how the conversation was started:
+
+| How the conversation was started                 | Your provider connected             | No provider connected                                                                  |
+| ------------------------------------------------ | ----------------------------------- | -------------------------------------------------------------------------------------- |
+| **With your API key** (your app)                 | Answers with **your** key and model | The run fails with `LLM_NOT_CONFIGURED`. The platform's key is **never** used.         |
+| **In your console chat** (a person on your team) | Answers with **your** key and model | Answers with the platform's own model, so you can try the assistant before connecting. |
+
+Today only **Google** (Gemini) keys can be used to answer. You can save an OpenAI or Anthropic key, but a call that needs it fails with `LLM_NOT_CONFIGURED` ("not supported yet").
 
 ## 5. Rules and limits
 
@@ -77,13 +86,66 @@ Console, **Reglas** section.
 - You can **add** restrictions on top: stay on your business topics, never mention prices, offer a handoff to a person, hide personal data, and free text with your own instructions (up to 1000 characters).
 - You can lower your limits (requests per minute, tokens per month) up to the ceiling set at approval. A value above the ceiling is capped to it.
 
+> **Not enforced yet.** Rules and limits are saved and kept within the ceiling, but they are not applied to the answers or counted against calls yet. Do not rely on them to restrict the assistant today.
+
 ## 6. Try the chat
 
 Open `<console>/` (the chat). It is available once you are approved. Each conversation is saved under your account: you can reopen it later from the left list, rename it and delete it for good.
 
 Your personal look (color, tone, name, theme) is saved in your account too, so it follows you to another device.
 
-## 7. For the Musk team
+## 7. Call the API from your app
+
+Your server talks to the API with the key from section 3. The API address is `https://<api>/api/v1` (`<api>` is the backend's address; the Musk team gives it to you).
+
+```bash
+export API=https://<api>/api/v1
+export KEY=mk_live_...           # your key, kept on your server
+
+# 1. Open a conversation. Keep the id: the assistant remembers the whole conversation by it.
+curl -X POST $API/conversations -H "Authorization: Bearer $KEY"
+#    -> 201 { "data": { "id": "<conversation_id>", ... } }
+
+# 2. Send a message. The answer is produced in the background, so this returns at once.
+curl -X POST $API/conversations/<conversation_id>/messages \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"text":"Hola, ¿qué puedes hacer?"}'
+#    -> 202 { "data": { "run": { "id": "<run_id>", "status": "queued" }, ... } }
+
+# 3a. Read the answer as it is written (server-sent events).
+curl -N $API/runs/<run_id>/events -H "Authorization: Bearer $KEY"
+
+# 3b. Or poll until the run is "completed" or "failed", then read the messages.
+curl $API/runs/<run_id> -H "Authorization: Bearer $KEY"
+curl $API/conversations/<conversation_id>/messages -H "Authorization: Bearer $KEY"
+```
+
+Other routes you can use with your key: `POST /runs/<run_id>/cancel`, `PATCH /conversations/<id>` (title) and `DELETE /conversations/<id>` (permanent). The event stream and the message format are described in [frontend-integration.md](frontend-integration.md) sections 3 to 5.
+
+What to expect:
+
+- **Your data is yours.** A key only reaches the conversations opened with your company's keys. Another company's conversation id answers `404`.
+- **Console routes are closed to keys.** Sign-in, users, companies, keys and settings answer `404` with an API key.
+- **No conversation list.** Keep the ids you create. Listing is a console feature.
+- **A failed run is not an HTTP error.** The `POST .../messages` call succeeds; the run ends with `status: "failed"` and an `error`:
+
+| `error.code`               | Meaning                                                  | What to do                                    |
+| -------------------------- | -------------------------------------------------------- | --------------------------------------------- |
+| `LLM_NOT_CONFIGURED`       | No usable provider connected, or it is not supported yet | Connect a Google key in **Tu IA** (section 4) |
+| `LLM_KEY_INVALID`          | Your provider rejected your key                          | Replace the key in **Tu IA**                  |
+| `LLM_QUOTA_EXCEEDED`       | Your provider says you ran out of quota                  | Check your plan with the provider             |
+| `LLM_PROVIDER_UNAVAILABLE` | The provider could not be reached                        | Retry later                                   |
+| `RUN_LIMIT_EXCEEDED`       | The run hit a safety limit                               | Shorten the request                           |
+
+HTTP errors on the calls themselves:
+
+| Status | When                                                                                      |
+| ------ | ----------------------------------------------------------------------------------------- |
+| `401`  | The key is missing, wrong, revoked, or your company is not active (suspended or pending). |
+| `404`  | The conversation or run does not exist **for your company**.                              |
+| `422`  | The message is empty or longer than 8000 characters.                                      |
+
+## 8. For the Musk team
 
 In the admin panel:
 

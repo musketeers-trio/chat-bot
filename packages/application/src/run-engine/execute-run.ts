@@ -21,7 +21,7 @@ import {
   type ToolOutcome,
   type Usage,
 } from "@chatbot/domain";
-import type { LlmFailure, Logger, RunJob, Span } from "@chatbot/ports";
+import type { LlmFailure, LlmProvider, Logger, RunJob, Span } from "@chatbot/ports";
 
 import { buildContext } from "../services/context-window";
 import type { RunEngineDeps } from "./deps";
@@ -36,6 +36,8 @@ const MAX_TOOL_OUTPUT_CHARS = 8_000;
 
 interface Ctx {
   readonly deps: RunEngineDeps;
+  /** The provider chosen for this run (the company's own, or the engine default). */
+  readonly llm: LlmProvider;
   readonly run: Run;
   readonly config: RunConfiguration;
   readonly limits: RunLimits;
@@ -100,7 +102,7 @@ export async function executeRun(deps: RunEngineDeps, job: RunJob): Promise<RunO
       "run.created",
     );
     const config = await deps.configurations.load(run.botVersionId);
-    const base = { deps, run, root, log, ref: { tenantId, runId } };
+    const base = { deps, llm: deps.llm, run, root, log, ref: { tenantId, runId } };
     if (config === undefined) {
       return finish(
         { ...base, config: emptyConfig(run), limits: deps.limits },
@@ -110,7 +112,23 @@ export async function executeRun(deps: RunEngineDeps, job: RunJob): Promise<RunO
         ),
       );
     }
-    const ctx: Ctx = { ...base, config, limits: capLimits(config.limits ?? {}, deps.limits) };
+    let llm = deps.llm;
+    let runConfig = config;
+    if (deps.resolveLlm !== undefined) {
+      const chosen = await deps.resolveLlm(run);
+      if (!chosen.ok) {
+        const failed: Ctx = { ...base, config, limits: deps.limits };
+        return finish(failed, await failWith(failed, chosen.error));
+      }
+      llm = chosen.value.llm;
+      if (chosen.value.model !== undefined) runConfig = { ...config, model: chosen.value.model };
+    }
+    const ctx: Ctx = {
+      ...base,
+      llm,
+      config: runConfig,
+      limits: capLimits(runConfig.limits ?? {}, deps.limits),
+    };
     log.info("run.started", { resumed: run.startedAt !== undefined });
     return finish(ctx, await drive(ctx));
   } catch (error) {
@@ -221,7 +239,7 @@ async function modelStep(ctx: Ctx, index: number): Promise<ModelStepResult> {
 
   await emit({ type: "run.step.started", stepIndex: index }, stepKey("started"));
 
-  const capabilities = deps.llm.capabilities(ctx.config.model);
+  const capabilities = ctx.llm.capabilities(ctx.config.model);
   const tools = ctx.config.tools.map((t) => ({
     name: t.name,
     description: t.description,
@@ -288,7 +306,7 @@ async function modelStep(ctx: Ctx, index: number): Promise<ModelStepResult> {
       runId: ref.runId,
       stepIndex: index,
       model: ctx.config.model,
-      provider: deps.llm.id,
+      provider: ctx.llm.id,
     },
     ctx.root,
   );
@@ -304,7 +322,7 @@ async function modelStep(ctx: Ctx, index: number): Promise<ModelStepResult> {
   const reasoning: { provider: string; payload: JsonValue }[] = [];
   const completedSteps = (await listSteps(ctx)).filter((s) => s.status === "completed").length;
 
-  for await (const part of deps.llm.stream({
+  for await (const part of ctx.llm.stream({
     model: ctx.config.model,
     system: ctx.config.systemPrompt,
     messages: built.value.messages,

@@ -141,13 +141,14 @@ Terminal statuses: `completed`, `failed`, `cancelled`.
 
 A failed run has `error: { code, message, details? }`:
 
-| `error.code`               | Meaning                                                                  | Suggested UI                              |
-| -------------------------- | ------------------------------------------------------------------------ | ----------------------------------------- |
-| `LLM_KEY_INVALID`          | The model provider rejected the server's key                             | "Service misconfigured", tell the backend |
-| `LLM_QUOTA_EXCEEDED`       | Provider quota or rate limit                                             | "Busy, try again in a moment"             |
-| `LLM_PROVIDER_UNAVAILABLE` | Provider down or unreachable                                             | "Try again", offer retry                  |
-| `RUN_LIMIT_EXCEEDED`       | Hit a limit; `details.limit` is `max_steps`, `timeout` or `token_budget` | "That took too long, try again"           |
-| `INTERNAL_ERROR`           | Our fault                                                                | "Something went wrong", offer retry       |
+| `error.code`               | Meaning                                                                    | Suggested UI                              |
+| -------------------------- | -------------------------------------------------------------------------- | ----------------------------------------- |
+| `LLM_KEY_INVALID`          | The model provider rejected the key (the company's own, or the platform's) | "Service misconfigured", tell the backend |
+| `LLM_NOT_CONFIGURED`       | The company has no usable provider connected (or not supported yet)        | "Connect your AI provider"                |
+| `LLM_QUOTA_EXCEEDED`       | Provider quota or rate limit                                               | "Busy, try again in a moment"             |
+| `LLM_PROVIDER_UNAVAILABLE` | Provider down or unreachable                                               | "Try again", offer retry                  |
+| `RUN_LIMIT_EXCEEDED`       | Hit a limit; `details.limit` is `max_steps`, `timeout` or `token_budget`   | "That took too long, try again"           |
+| `INTERNAL_ERROR`           | Our fault                                                                  | "Something went wrong", offer retry       |
 
 ## 5. Streaming the answer (SSE)
 
@@ -336,6 +337,18 @@ Roles: `company` (a company admin) and `super` (platform team). A resource outsi
 | `POST /me/password`                   | anyone  | Body `{ current_password, new_password }`. `422` with `details.fields` `current_password` or `new_password`.                                                      |
 
 Passwords are 8 to 128 characters. Every one of these writes a line in the activity log.
+
+### Company API keys (`mk_live_...`)
+
+A company calls the chat routes with its own key as `Authorization: Bearer mk_live_...`. It works while the key is not revoked and the company is `approved`; otherwise `401`.
+
+- The key's company **is** the tenant: it only reaches conversations and runs opened with its own keys. Another company's (or the console's) ids answer `404`.
+- Allowed: `POST /conversations`, `GET|POST /conversations/{id}/messages`, `PATCH|DELETE /conversations/{id}`, `GET /runs/{id}`, `POST /runs/{id}/cancel`, `GET /runs/{id}/events`. Not `GET /conversations` (the list is per console user).
+- Everything else (sign-in, users, companies, keys, settings) answers `404`, and an `X-User-Id` header with a company key is `401`.
+- The model that answers is the company's own (BYOK, Google only today). With no provider connected the run ends `failed` with `LLM_NOT_CONFIGURED` (`422` class, tenant fault): there is **no** fallback to the platform's key. Chat started from the company's own console (the shared key with `X-User-Id`) may still use the platform provider.
+- If the provider rejects the company's key the run ends `failed` with `LLM_KEY_INVALID`. The worker process (when run separately from the API) also needs `SECRETS_KEK`, the same value as the API's, to open stored keys.
+
+Walkthrough for the company's developers: [company-onboarding.md](company-onboarding.md) section 7.
 
 ### Platform API keys (both roles)
 
