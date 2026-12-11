@@ -1,4 +1,5 @@
 export * from "./accounts";
+export * from "./activity";
 export * from "./companies";
 export * from "./providers";
 export * from "./settings";

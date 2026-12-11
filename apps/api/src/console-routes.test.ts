@@ -798,6 +798,62 @@ describe("skills", () => {
   });
 });
 
+describe("who is talking", () => {
+  const TENANT = asTenantId(uuidFor("t"));
+
+  async function conversationOf(w: Awaited<ReturnType<typeof setup>>, id: string) {
+    return w.persistence.withTenant(TENANT, (r) => r.conversations.get(id as never));
+  }
+
+  it("remembers the id the company gives for the person, with or without their credential", async () => {
+    const w = await setup();
+    const alone = await w.call("POST", "/conversations", { body: { end_user: { id: "45" } } });
+    expect(alone.status).toBe(201);
+    expect(await conversationOf(w, alone.json.data.id as string)).toMatchObject({
+      endUserId: "45",
+    });
+
+    const both = await w.call("POST", "/conversations", {
+      body: { end_user: { id: "46", token: "1|person-token-abcdef" } },
+    });
+    expect(both.status).toBe(201);
+    expect(await conversationOf(w, both.json.data.id as string)).toMatchObject({ endUserId: "46" });
+    expect(JSON.stringify(both.json)).not.toContain("person-token");
+  });
+
+  it("stores no person for a conversation that was not given one", async () => {
+    const w = await setup();
+    const anon = await w.call("POST", "/conversations");
+    expect(anon.status).toBe(201);
+    expect(await conversationOf(w, anon.json.data.id as string)).not.toHaveProperty("endUserId");
+  });
+
+  it("keeps a whole-number id as text, so a company that already sends one is not broken", async () => {
+    const w = await setup();
+    const sent = await w.call("POST", "/conversations", {
+      body: { end_user: { id: 45, token: "1|person-token-abcdef" } },
+    });
+    expect(sent.status).toBe(201);
+    expect(await conversationOf(w, sent.json.data.id as string)).toMatchObject({ endUserId: "45" });
+  });
+
+  it("answers 422 naming the field for an id that is not acceptable", async () => {
+    const w = await setup();
+    for (const id of ["", "x".repeat(129), null, {}, 4.5, -1, true]) {
+      const r = await w.call("POST", "/conversations", { body: { end_user: { id } } });
+      expect([r.status, r.json.error?.code]).toEqual([422, "VALIDATION_FAILED"]);
+      expect(r.json.error?.message).toMatch(/^end_user\.id /);
+    }
+  });
+
+  it("still asks for a token when end_user carries neither an id nor a token", async () => {
+    const w = await setup();
+    const r = await w.call("POST", "/conversations", { body: { end_user: {} } });
+    expect([r.status, r.json.error?.code]).toEqual([422, "VALIDATION_FAILED"]);
+    expect(r.json.error?.message).toBe("end_user.token must be a string");
+  });
+});
+
 describe("the person's credential", () => {
   const TOKEN = "1|person-token-abcdef";
 

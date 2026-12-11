@@ -1,4 +1,4 @@
-import type { BotVersionId, ConversationId, TenantId } from "../shared/ids";
+import type { BotVersionId, ConversationId, EndUserId, TenantId } from "../shared/ids";
 import type { Instant } from "../shared/time";
 
 export const CONVERSATION_STATUSES = ["bot", "human", "resolved", "snoozed"] as const;
@@ -14,4 +14,6 @@ export interface Conversation {
   /** The signed-in console user who owns the thread. Absent on threads made before accounts. */
   readonly userId?: string;
   readonly title?: string;
+  /** Who is talking, as the company knows them (`end_user.id`). Absent when it did not say. */
+  readonly endUserId?: EndUserId;
 }

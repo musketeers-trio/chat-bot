@@ -1,11 +1,13 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 
 import {
+  asEndUserId,
   asTenantId,
   domainError,
   isTerminalStatus,
   type BotVersionId,
   type DomainError,
+  type EndUserId,
   type TenantId,
 } from "@chatbot/domain";
 import {
@@ -14,6 +16,7 @@ import {
   handleMessage,
   listRunApprovals,
   startConversation,
+  type ActivityRecorder,
   type ConsoleDeps,
 } from "@chatbot/application";
 import type { Clock, EventBus, IdGenerator, Logger, Persistence, RunQueue } from "@chatbot/ports";
@@ -43,6 +46,8 @@ export interface ApiDeps {
   readonly config: ApiConfig;
   /** Accounts, companies and keys. Without it those routes do not exist. */
   readonly console?: ConsoleDeps;
+  /** Writes the activity log (messages, how runs end). Without it nothing is recorded. */
+  readonly activity?: ActivityRecorder;
 }
 
 declare module "fastify" {
@@ -59,20 +64,49 @@ const PREFIX = "/api/v1";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
 const MAX_TEXT = 8_000;
+const MAX_END_USER_ID = 128;
+
+const bad = (field: string, message: string): ApiError =>
+  new ApiError(domainError("VALIDATION_FAILED", message, "tenant", { fields: [field] }));
+
+/**
+ * Who is talking, as the company knows them (`end_user.id`). It is only a label to read the
+ * activity log per person, never a credential. Absent means none was sent.
+ */
+function endUserIdOf(body: unknown): EndUserId | undefined {
+  const raw = (body as { end_user?: unknown } | undefined)?.end_user;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const sent = (raw as { id?: unknown }).id;
+  if (sent === undefined) return undefined;
+  // A whole number is kept as text: before this field was read it was ignored, so a company may
+  // already send its numeric user id along with the token, and that must keep working.
+  const id =
+    typeof sent === "number" && Number.isSafeInteger(sent) && sent >= 0 ? String(sent) : sent;
+  if (typeof id !== "string" || id.length === 0 || id.length > MAX_END_USER_ID) {
+    throw bad(
+      "end_user.id",
+      `end_user.id must be a text of 1 to ${String(MAX_END_USER_ID)} characters`,
+    );
+  }
+  return asEndUserId(id);
+}
 
 /**
  * The credential of the person who is talking, from `end_user` in a request body. Absent means
  * none was sent. A malformed one is refused here, naming the field, and never echoed back.
+ * `idOnlyOk`: the caller already took an `end_user.id`, so a body without a token is fine.
  */
-function endUserTokenOf(body: unknown): { token: string; expiresAt?: number } | undefined {
+function endUserTokenOf(
+  body: unknown,
+  idOnlyOk = false,
+): { token: string; expiresAt?: number } | undefined {
   const raw = (body as { end_user?: unknown } | undefined)?.end_user;
   if (raw === undefined) return undefined;
-  const bad = (field: string, message: string): ApiError =>
-    new ApiError(domainError("VALIDATION_FAILED", message, "tenant", { fields: [field] }));
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     throw bad("end_user", "end_user must be an object");
   }
   const { token, expires_at: expiresAt } = raw as { token?: unknown; expires_at?: unknown };
+  if (token === undefined && idOnlyOk) return undefined;
   if (typeof token !== "string") throw bad("end_user.token", "end_user.token must be a string");
   if (expiresAt === undefined) return { token };
   const parsed = typeof expiresAt === "string" ? Date.parse(expiresAt) : Number.NaN;
@@ -280,12 +314,14 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
   };
 
   app.post(`${PREFIX}/conversations`, async (request, reply) => {
-    const endUser = endUserTokenOf(request.body);
+    const endUserId = endUserIdOf(request.body);
+    const endUser = endUserTokenOf(request.body, endUserId !== undefined);
     const userId = await callerOf(request);
     const conversation = unwrap(
       await startConversation(withSecrets, {
         tenantId: request.tenantId,
         botVersionId: config.botVersionId,
+        ...(endUserId === undefined ? {} : { endUserId }),
         ...(endUser === undefined ? {} : { endUserToken: endUser }),
         ...(userId === undefined ? {} : { userId }),
       }),
@@ -505,10 +541,25 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
 
     // Closing the connection only stops this reader. It never cancels the run.
     const stop = { aborted: false };
+    let lastSent = afterId;
+    let finished = false;
     const heartbeat = setInterval(() => raw.write(": ping\n\n"), config.sseHeartbeatMs);
     raw.on("close", () => {
       stop.aborted = true;
       clearInterval(heartbeat);
+      // Closed before the stream reached its end: a dropped connection, worth showing to whoever
+      // looks at this person's log. Never throws, never waits.
+      if (!finished) {
+        void deps.activity?.record({
+          key: `stream.disconnected:${run.id}:${request.requestId}`,
+          tenantId: request.tenantId,
+          conversationId: run.conversationId,
+          runId: run.id,
+          kind: "stream.disconnected",
+          severity: "warn",
+          detail: { last_event_id: lastSent },
+        });
+      }
     });
     try {
       for await (const event of deps.events.follow(ref, { afterId, stop })) {
@@ -516,7 +567,9 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
         raw.write(
           `id: ${String(event.id)}\nevent: ${event.type}\ndata: ${JSON.stringify(toPublicEventData(event))}\n\n`,
         );
+        lastSent = event.id;
       }
+      finished = !stop.aborted;
     } finally {
       clearInterval(heartbeat);
       if (!raw.writableEnded) raw.end();

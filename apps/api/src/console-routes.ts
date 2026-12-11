@@ -11,6 +11,7 @@ import {
   getOwnCompany,
   getSettings,
   listCompanies,
+  listClientActivity,
   listKeys,
   listLog,
   listProviders,
@@ -42,6 +43,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 
 import { ApiError } from "./http/errors";
 import {
+  toPublicClientEvent,
   toPublicCompany,
   toPublicKey,
   toPublicLog,
@@ -396,6 +398,52 @@ export function registerConsoleRoutes(
   app.get(`${PREFIX}/log`, async (request) =>
     envelope(request, unwrap(await listLog(deps, await actorOf(request))).map(toPublicLog)),
   );
+
+  /*
+   * What happens to each person talking to a bot, by access: the platform team sees every company,
+   * a company (its console users or its own API key) only itself. A company's backend filters by
+   * `end_user_id` to show a person their own events.
+   */
+  app.get(`${PREFIX}/activity`, async (request) => {
+    const q = (request.query ?? {}) as Record<string, unknown>;
+    const one = (name: string): string | undefined => optional(q[name], name, "string");
+    const many = (name: string): string[] =>
+      (one(name) ?? "")
+        .split(",")
+        .map((part) => part.trim())
+        .filter((part) => part !== "");
+    const companyId = one("company_id");
+    const endUserId = one("end_user_id");
+    const conversationId = one("conversation_id");
+    const page = q["page"] === undefined ? 1 : Number(one("page"));
+    const perPage = q["per_page"] === undefined ? 20 : Number(one("per_page"));
+
+    const result = unwrap(
+      await listClientActivity(deps, await companyActorOf(request), {
+        ...(companyId === undefined ? {} : { companyId }),
+        ...(endUserId === undefined ? {} : { endUserId }),
+        ...(conversationId === undefined ? {} : { conversationId }),
+        kinds: many("kind"),
+        severities: many("severity"),
+        page,
+        perPage,
+      }),
+    );
+    const totalPages = Math.ceil(result.total / perPage);
+    return {
+      data: result.lines.map(toPublicClientEvent),
+      meta: {
+        request_id: request.requestId,
+        pagination: {
+          page,
+          per_page: perPage,
+          total: result.total,
+          total_pages: totalPages,
+          has_more: page < totalPages,
+        },
+      },
+    };
+  });
 
   /* the signed-in company */
   app.get(`${PREFIX}/company`, async (request) =>

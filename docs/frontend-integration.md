@@ -397,6 +397,12 @@ A `skill` is `{ id, slug, description, url, kind, method, access, auth, confirm,
 
 How the assistant uses them, what the company's server receives and how it verifies the signature: [company-onboarding.md](company-onboarding.md) section 6b and [api-reference.md](api-reference.md).
 
+### Activity log (platform team and company)
+
+`GET /activity` with `X-User-Id`. The platform team (`super`) sees every company and may add `?company_id=` to narrow to one. A company user sees only their own company, and another company's `company_id` answers `404`. Filters (`end_user_id`, `conversation_id`, `kind`, `severity`), pagination, the event shape and the event kinds are the same as for the company key: see [api-reference.md](api-reference.md#activity-log).
+
+Conversations made in the console's own chat belong to the console's tenant, not to a company: only the platform team sees those events. A company sees the traffic that came through its own API key.
+
 ### Platform API keys (both roles)
 
 `GET /keys` (a company sees its own; staff may add `?company_id=`), `POST /keys` (body `{ label }`; staff also send `company_id`), `POST /keys/{id}/revoke`. The response to `POST /keys` is `{ key, secret }`: **the secret is shown once and cannot be read again** (only its SHA-256 is stored). Keys can only be created for `approved` companies.

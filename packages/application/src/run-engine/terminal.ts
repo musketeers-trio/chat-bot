@@ -1,9 +1,36 @@
 import { ZERO_USAGE, addUsage, type Run, type RunEventPayload, type Usage } from "@chatbot/domain";
 import type { EventBus, Persistence } from "@chatbot/ports";
 
+import type { ActivityInput, ActivityRecorder } from "../activity";
+
 export interface TerminalDeps {
   readonly persistence: Persistence;
   readonly events: EventBus;
+  /** When present, the ending is also written to the activity log (idempotent, best effort). */
+  readonly activity?: ActivityRecorder;
+}
+
+/** The activity-log line for a terminal run. A failure carries its code and who has to fix it. */
+function endingOf(run: Run): ActivityInput | undefined {
+  const base = { tenantId: run.tenantId, conversationId: run.conversationId, runId: run.id };
+  switch (run.status) {
+    case "completed":
+      return { ...base, key: `run.completed:${run.id}`, kind: "run.completed", severity: "info" };
+    case "failed":
+      return {
+        ...base,
+        key: `run.failed:${run.id}`,
+        kind: "run.failed",
+        severity: "error",
+        ...(run.error === undefined
+          ? {}
+          : { code: run.error.code, detail: { fault: run.error.fault } }),
+      };
+    case "cancelled":
+      return { ...base, key: `run.cancelled:${run.id}`, kind: "run.cancelled", severity: "info" };
+    default:
+      return undefined;
+  }
 }
 
 /**
@@ -29,4 +56,6 @@ export async function emitTerminalEvents(deps: TerminalDeps, run: Run): Promise<
     return;
   }
   await publish({ type: "done", status: run.status }, "terminal:done");
+  const ending = endingOf(run);
+  if (ending !== undefined) await deps.activity?.record(ending);
 }

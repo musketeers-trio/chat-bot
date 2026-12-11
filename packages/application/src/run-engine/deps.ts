@@ -1,4 +1,5 @@
 import type { RunLimits } from "@chatbot/domain";
+import type { ActivityRecorder } from "../activity";
 import type {
   Clock,
   Digest,
@@ -37,6 +38,8 @@ export interface RunEngineDeps {
   readonly tracer: Tracer;
   readonly meter: Meter;
   readonly logger: Logger;
+  /** The activity log: how runs end, which skills fail. Without it nothing is recorded. */
+  readonly activity?: ActivityRecorder;
   /** Global ceiling. A bot may lower a limit, never exceed this. */
   readonly limits: RunLimits;
 }

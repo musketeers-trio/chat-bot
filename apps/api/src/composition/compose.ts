@@ -8,6 +8,7 @@ import {
 } from "@chatbot/adapters-egress";
 import { HttpSkillInvoker } from "@chatbot/adapters-skills";
 import {
+  PostgresClientEventLog,
   PostgresConsoleStore,
   PostgresProviderCatalog,
   PostgresPersistence,
@@ -16,7 +17,7 @@ import {
   pgPool,
 } from "@chatbot/adapters-persistence";
 import { BullRunQueue } from "@chatbot/adapters-queue";
-import type { ConsoleDeps } from "@chatbot/application";
+import { createActivityRecorder, type ConsoleDeps } from "@chatbot/application";
 import { asInstant } from "@chatbot/domain";
 import { Redis } from "ioredis";
 import { randomUUID } from "node:crypto";
@@ -47,6 +48,8 @@ export const consoleDeps = (
   egressAllowLocal = false,
 ): ConsoleDeps => ({
   store: new PostgresConsoleStore(pgPool(pool)),
+  activityLog: new PostgresClientEventLog(pgPool(pool)),
+  persistence: new PostgresPersistence(pgPool(pool)),
   hasher: new ScryptPasswordHasher(),
   minter: new NodeApiKeyMinter(),
   clock,
@@ -90,6 +93,7 @@ function composeStandalone(config: ApiRuntimeConfig): ComposedApi {
     logger,
     config: apiConfig(config),
     console: consoleDeps(pool, config.secretsKek, config.egressAllowLocal),
+    activityLog: new PostgresClientEventLog(pgPool(pool)),
   });
   return {
     listen: () => runtime.app.listen({ host: config.host, port: config.port }),
@@ -108,8 +112,9 @@ function composeApiOnly(config: ApiRuntimeConfig): ComposedApi {
   const redis = new Redis(config.redisUrl);
   const queue = new BullRunQueue({ redisUrl: config.redisUrl });
 
+  const persistence = new PostgresPersistence(pgPool(pool));
   const deps: ApiDeps = {
-    persistence: new PostgresPersistence(pgPool(pool)),
+    persistence,
     queue,
     events: new RedisEventBus(redis),
     clock,
@@ -117,6 +122,13 @@ function composeApiOnly(config: ApiRuntimeConfig): ComposedApi {
     logger,
     config: apiConfig(config),
     console: consoleDeps(pool, config.secretsKek, config.egressAllowLocal),
+    activity: createActivityRecorder({
+      log: new PostgresClientEventLog(pgPool(pool)),
+      persistence,
+      clock,
+      ids,
+      logger,
+    }),
   };
   const app = buildApp(deps);
 

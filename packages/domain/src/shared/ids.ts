@@ -10,6 +10,9 @@ export type RunId = Brand<string, "RunId">;
 export type BotVersionId = Brand<string, "BotVersionId">;
 /** Provider-assigned id that joins a tool call to its result. Unique within a run. */
 export type CallId = Brand<string, "CallId">;
+export type ClientEventId = Brand<string, "ClientEventId">;
+/** The company's own id for the person who is talking (`end_user.id`). Opaque to the platform. */
+export type EndUserId = Brand<string, "EndUserId">;
 
 function nonEmpty(kind: string, value: string): string {
   // An empty id is a programmer error (parse at the edge), so this one throws.
@@ -25,3 +28,6 @@ export const asRunId = (value: string): RunId => nonEmpty("RunId", value) as Run
 export const asBotVersionId = (value: string): BotVersionId =>
   nonEmpty("BotVersionId", value) as BotVersionId;
 export const asCallId = (value: string): CallId => nonEmpty("CallId", value) as CallId;
+export const asClientEventId = (value: string): ClientEventId =>
+  nonEmpty("ClientEventId", value) as ClientEventId;
+export const asEndUserId = (value: string): EndUserId => nonEmpty("EndUserId", value) as EndUserId;

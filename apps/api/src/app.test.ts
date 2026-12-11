@@ -1,11 +1,12 @@
 /* eslint-disable @typescript-eslint/no-unnecessary-type-assertion -- res.json() is untyped by design */
 import { FakeLlmProvider, scripts } from "@chatbot/adapters-llm/fake";
-import { executeRun, type RunEngineDeps } from "@chatbot/application";
+import { createActivityRecorder, executeRun, type RunEngineDeps } from "@chatbot/application";
 import { DEFAULT_RUN_LIMITS, asBotVersionId, asRunId, asTenantId } from "@chatbot/domain";
 import {
   FakeClock,
   FakeDigest,
   FakeSkillExecutor,
+  InMemoryClientEventLog,
   InMemoryEventBus,
   InMemoryPersistence,
   InMemoryRunConfigurationSource,
@@ -39,6 +40,15 @@ function setup(script = scripts.plainAnswer("Hello from the bot"), sseHeartbeatM
   const persistence = new InMemoryPersistence();
   const events = new InMemoryEventBus();
   const queue = new InMemoryRunQueue();
+  const activityLog = new InMemoryClientEventLog();
+  let eventCounter = 0;
+  const activity = createActivityRecorder({
+    log: activityLog,
+    persistence,
+    clock,
+    // Its own sequence, so recording never shifts the ids the other tests read.
+    ids: { next: () => uuidFor(`event-${String((eventCounter += 1))}`) },
+  });
   const configurations = new InMemoryRunConfigurationSource();
   configurations.set({ botVersionId, systemPrompt: "s", model: "fake-model", tools: [] });
   const engine: RunEngineDeps = {
@@ -62,10 +72,11 @@ function setup(script = scripts.plainAnswer("Hello from the bot"), sseHeartbeatM
     clock,
     ids: uuids,
     logger: new RecordingLogger(),
+    activity,
     config: { apiKey: API_KEY, tenantId, botVersionId, corsOrigins: [ORIGIN], sseHeartbeatMs },
   });
   const runJob = (runId: string) => executeRun(engine, { tenantId, runId: asRunId(runId) });
-  return { app, engine, events, persistence, queue, runJob };
+  return { app, engine, events, persistence, queue, runJob, activityLog };
 }
 
 let open: FastifyInstance | undefined;
@@ -475,6 +486,48 @@ describe("events (SSE)", () => {
     const run = await persistence.withTenant(tenantId, (r) => r.runs.get(asRunId(runId)));
     expect(run?.status).toBe("queued");
     expect(run?.cancelRequested).toBe(false);
+  });
+
+  it("records a stream the client dropped before the run ended, naming the run", async () => {
+    const { app, activityLog } = setup();
+    const base = await listen(app);
+    const runId = await newRun(app, await newConversation(app));
+    const controller = new AbortController();
+    const res = await fetch(`${base}/api/v1/runs/${runId}/events`, {
+      headers: auth,
+      signal: controller.signal,
+    });
+    expect(res.status).toBe(200);
+    controller.abort();
+
+    const dropped = async () =>
+      (await activityLog.list({ page: 1, perPage: 50 })).events.find(
+        (e) => e.kind === "stream.disconnected",
+      );
+    await waitFor(async () => (await dropped()) !== undefined, 2_000);
+
+    expect(await dropped()).toMatchObject({
+      severity: "warn",
+      tenantId,
+      runId,
+      detail: { last_event_id: 0 },
+    });
+  });
+
+  it("records nothing when the stream ends on its own at done", async () => {
+    const { app, runJob, activityLog } = setup();
+    const base = await listen(app);
+    const runId = await newRun(app, await newConversation(app));
+    await runJob(runId);
+
+    const events = await readAll(
+      await fetch(`${base}/api/v1/runs/${runId}/events`, { headers: auth }),
+    );
+    await new Promise((r) => setTimeout(r, 100));
+
+    expect(events.at(-1)?.event).toBe("done");
+    const kinds = (await activityLog.list({ page: 1, perPage: 50 })).events.map((e) => e.kind);
+    expect(kinds).not.toContain("stream.disconnected");
   });
 
   it("sends a heartbeat comment while idle", async () => {

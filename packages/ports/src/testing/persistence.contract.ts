@@ -1,4 +1,11 @@
-import { asCallId, asConversationId, asInstant, asRunId, type TenantId } from "@chatbot/domain";
+import {
+  asCallId,
+  asConversationId,
+  asEndUserId,
+  asInstant,
+  asRunId,
+  type TenantId,
+} from "@chatbot/domain";
 import { describe, expect, it } from "vitest";
 
 import type { Persistence } from "../persistence";
@@ -58,6 +65,20 @@ export function persistenceContract(name: string, create: () => Promise<Persiste
           expect(await r.conversations.get(CONV_1)).toEqual(owned);
           await r.conversations.rename(CONV_1, "Renamed");
           expect(await r.conversations.get(CONV_1)).toEqual({ ...owned, title: "Renamed" });
+        });
+      }));
+
+    it("keeps who is talking when the company gave an id, and none when it did not", () =>
+      withHarness(async (p) => {
+        const ana = sampleConversation({ endUserId: asEndUserId("45") });
+        const nobody = sampleConversation({ id: asConversationId(uuidFor("anon")) });
+        await p.withTenant(TENANT_A, async (r) => {
+          await r.conversations.create(ana);
+          await r.conversations.create(nobody);
+          expect(await r.conversations.get(CONV_1)).toEqual(ana);
+          const stored = await r.conversations.get(nobody.id);
+          expect(stored).toEqual(nobody);
+          expect(stored).not.toHaveProperty("endUserId");
         });
       }));
 

@@ -7,6 +7,7 @@ import {
   scripts,
 } from "@chatbot/adapters-llm";
 import {
+  PostgresClientEventLog,
   PostgresConsoleStore,
   PostgresPersistence,
   PostgresSkillRegistry,
@@ -22,7 +23,7 @@ import {
   createOtelMeter,
   startTelemetry,
 } from "@chatbot/adapters-observability";
-import type { RunEngineDeps } from "@chatbot/application";
+import { createActivityRecorder, type RunEngineDeps } from "@chatbot/application";
 import { DEFAULT_RUN_LIMITS, asInstant, type RunConfiguration } from "@chatbot/domain";
 import type { RunConfigurationSource, SkillExecutor } from "@chatbot/ports";
 import { Redis } from "ioredis";
@@ -101,8 +102,16 @@ export function composeWorker(config: WorkerConfig): ComposedWorker {
           resolveTools: createRunTools({ companyOf, registry: skillRegistry }),
         };
 
+  const ids = { next: () => randomUUID() };
   const engine: RunEngineDeps = {
     persistence,
+    activity: createActivityRecorder({
+      log: new PostgresClientEventLog(pgPool(pool)),
+      persistence,
+      clock,
+      ids,
+      logger,
+    }),
     llm: platformLlm,
     // Each run uses its company's own provider key when it has one (same rule as the API).
     resolveLlm: createByokResolver({
@@ -116,7 +125,7 @@ export function composeWorker(config: WorkerConfig): ComposedWorker {
     events: new RedisEventBus(redis),
     configurations: staticConfiguration(config),
     clock,
-    ids: { next: () => randomUUID() },
+    ids,
     tracer: telemetry?.tracer ?? createNoopTracer(config.otelServiceName),
     meter: createOtelMeter(config.otelServiceName),
     logger,
