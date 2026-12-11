@@ -121,3 +121,68 @@ describe("createProviderProbe", () => {
     });
   });
 });
+
+describe("createProviderProbe: listModels", () => {
+  const listing = (status: number, body: unknown) => {
+    const calls: { url: string; headers: Record<string, string> }[] = [];
+    const fetchImpl = ((url: string, init: { headers: Record<string, string> }) => {
+      calls.push({ url, headers: init.headers });
+      return Promise.resolve(new Response(JSON.stringify(body), { status }));
+    }) as unknown as typeof fetch;
+    return { fetchImpl, calls };
+  };
+  const named = (name: string, methods: string[] = ["generateContent"]) => ({
+    name: `models/${name}`,
+    supportedGenerationMethods: methods,
+  });
+
+  it("asks Google which models the key sees and keeps the ones that chat, newest names as given", async () => {
+    const { fetchImpl, calls } = listing(200, {
+      models: [
+        named("gemini-3.5-flash"),
+        named("gemini-2.5-pro"),
+        named("gemini-3.8-flash-tts"),
+        named("gemini-3.1-flash-image"),
+        named("gemini-3.5-transcribe"),
+        named("text-embedding-004", ["embedContent"]),
+        named("gemini-embedding-001", ["embedContent"]),
+        named("imagen-4", ["predict"]),
+        named("gemini-2.5-computer-use-preview-10-2025"),
+        named("gemini-3.1-pro-preview"),
+      ],
+    });
+    const probe = createProviderProbe({ fetch: fetchImpl });
+    expect(await probe.listModels({ provider: "google", apiKey: "AIza-secret-1234" })).toEqual({
+      ok: true,
+      models: ["gemini-3.5-flash", "gemini-2.5-pro", "gemini-3.1-pro-preview"],
+    });
+    expect(calls[0]?.url).toContain("/models");
+    expect(calls[0]?.url).not.toContain("AIza-secret-1234");
+    expect(calls[0]?.headers["x-goog-api-key"]).toBe("AIza-secret-1234");
+  });
+
+  it("reports the provider's refusal with its code and never the key", async () => {
+    const { fetchImpl } = listing(400, {
+      error: { status: "INVALID_ARGUMENT", message: "API key not valid" },
+    });
+    const result = await createProviderProbe({ fetch: fetchImpl }).listModels({
+      provider: "google",
+      apiKey: "AIza-secret-1234",
+    });
+    expect(result).toMatchObject({ ok: false, code: "LLM_KEY_INVALID" });
+    expect(JSON.stringify(result)).not.toContain("AIza-secret-1234");
+  });
+
+  it("answers unavailable when the provider cannot be reached, and not-configured without an adapter", async () => {
+    const failing = (() => Promise.reject(new Error("ECONNRESET"))) as unknown as typeof fetch;
+    expect(
+      await createProviderProbe({ fetch: failing }).listModels({
+        provider: "google",
+        apiKey: "AIza-secret-1234",
+      }),
+    ).toMatchObject({ ok: false, code: "LLM_PROVIDER_UNAVAILABLE" });
+    expect(
+      await createProviderProbe().listModels({ provider: "openai", apiKey: "sk-secret-1234" }),
+    ).toMatchObject({ ok: false, code: "LLM_NOT_CONFIGURED" });
+  });
+});

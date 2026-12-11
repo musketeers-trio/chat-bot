@@ -1,4 +1,6 @@
+import { DEFAULT_PROVIDER_CATALOG } from "@chatbot/ports";
 import type {
+  ListModelsResult,
   ProbeResult,
   ProviderProbe,
   SkillInvocation,
@@ -65,6 +67,10 @@ const fakeSecretBox = {
 };
 
 const fakeHash = (secret: string): string => `hash:${Array.from(secret).reverse().join("")}`;
+
+const GOOGLE_MODELS = [
+  ...(DEFAULT_PROVIDER_CATALOG.find((p) => p.provider === "google")?.models ?? []),
+];
 
 const invocations: SkillInvocation[] = [];
 const okInvocation = (): SkillInvocationResult => ({
@@ -660,12 +666,7 @@ describe("providers and models", () => {
         provider: "google",
         label: "Google",
         supported: true,
-        models: [
-          "gemini-2.5-flash",
-          "gemini-3.5-flash",
-          "gemini-3.8-flash",
-          "gemini-3.1-pro-preview",
-        ],
+        models: GOOGLE_MODELS,
       },
     ]);
     const bad = await listProviders(w.deps, "nope");
@@ -707,6 +708,7 @@ describe("testing the provider connection", () => {
       probes.push(input);
       return Promise.resolve(answer);
     },
+    listModels: () => Promise.resolve({ ok: true, models: [] }),
   };
   async function ready() {
     probes.length = 0;
@@ -829,7 +831,13 @@ describe("checking which models a key can use", () => {
   const calls: { model: string; apiKey: string }[] = [];
   /** The provider lists a model for everyone but refuses some of them for this key. */
   const refused = new Set(["gemini-2.5-flash"]);
+  /** What the provider says the key can see: some catalog models and others we do not list. */
+  let listed: ListModelsResult = {
+    ok: true,
+    models: ["gemini-3.5-flash", "gemini-3.4-flash", "gemini-2.5-flash", "gemini-3.4-flash"],
+  };
   const probe: ProviderProbe = {
+    listModels: () => Promise.resolve(listed),
     probe: (input) => {
       calls.push({ model: input.model, apiKey: input.apiKey });
       return Promise.resolve(
@@ -847,10 +855,43 @@ describe("checking which models a key can use", () => {
   };
   async function ready() {
     calls.length = 0;
+    listed = {
+      ok: true,
+      models: ["gemini-3.5-flash", "gemini-3.4-flash", "gemini-2.5-flash", "gemini-3.4-flash"],
+    };
     const w = await world();
     await approveCompany(w.deps, w.root, w.acme);
     return { ...w, probed: { ...w.deps, probe } };
   }
+
+  it("also returns the models the provider says the key sees that are not in the catalog, untried", async () => {
+    const w = await ready();
+    const r = await checkByokModels(w.probed, w.ana, {
+      provider: "google",
+      secret: "AIza-candidate-1234",
+    });
+    const models = r.ok ? r.value.models : [];
+    const extra = models.filter((m) => m.source === "provider");
+    // Listed by the provider, not in the catalog, shown once, and not tried (so not "available").
+    expect(extra).toEqual([{ id: "gemini-3.4-flash", available: null, source: "provider" }]);
+    expect(models.filter((m) => m.source === "catalog").every((m) => m.available !== null)).toBe(
+      true,
+    );
+    expect(calls.map((c) => c.model)).not.toContain("gemini-3.4-flash");
+    // The catalog comes first, in its order, then what only the provider listed.
+    expect(models.at(-1)?.id).toBe("gemini-3.4-flash");
+  });
+
+  it("still checks the catalog when the provider's own list cannot be had", async () => {
+    const w = await ready();
+    listed = { ok: false, code: "LLM_PROVIDER_UNAVAILABLE", message: "down" };
+    const r = await checkByokModels(w.probed, w.ana, {
+      provider: "google",
+      secret: "AIza-candidate-1234",
+    });
+    expect(r.ok && r.value.models.every((m) => m.source === "catalog")).toBe(true);
+    expect(r.ok && r.value.models.length).toBeGreaterThan(0);
+  });
 
   it("tries each model of the provider with the key and says which ones answer, in catalog order", async () => {
     const w = await ready();
@@ -859,13 +900,10 @@ describe("checking which models a key can use", () => {
       secret: "  AIza-candidate-1234  ",
     });
     expect(r.ok && r.value.provider).toBe("google");
-    expect(r.ok && r.value.models.map((m) => [m.id, m.available])).toEqual([
-      ["gemini-2.5-flash", false],
-      ["gemini-3.5-flash", true],
-      ["gemini-3.8-flash", true],
-      ["gemini-3.1-pro-preview", true],
-    ]);
-    expect(r.ok && r.value.models[0]?.error).toMatchObject({
+    expect(
+      r.ok && r.value.models.filter((m) => m.source === "catalog").map((m) => [m.id, m.available]),
+    ).toEqual([...GOOGLE_MODELS.map((id) => [id, id !== "gemini-2.5-flash"])]);
+    expect(r.ok && r.value.models.find((m) => m.id === "gemini-2.5-flash")?.error).toMatchObject({
       code: "LLM_NOT_CONFIGURED",
       details: { provider_status: 404 },
     });

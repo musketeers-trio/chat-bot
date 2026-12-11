@@ -485,6 +485,7 @@ export function registerConsoleRoutes(
       models: report.models.map((m) => ({
         id: m.id,
         available: m.available,
+        source: m.source,
         ...(m.error === undefined ? {} : { error: m.error }),
       })),
     });

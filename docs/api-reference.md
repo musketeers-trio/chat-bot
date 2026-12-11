@@ -146,9 +146,9 @@ Your company uses its own model-provider key. Connect it from your systems with 
       "label": "Google",
       "supported": true,
       "models": [
-        { "id": "gemini-2.5-flash" },
         { "id": "gemini-3.5-flash" },
         { "id": "gemini-3.8-flash" },
+        { "id": "gemini-2.5-flash" },
         { "id": "gemini-3.1-pro-preview" }
       ]
     }
@@ -189,21 +189,28 @@ It answers `200` with a report, whether the test passed or not (the answer is th
 
 ### Which models can this key use?
 
-A provider can **list** a model and still refuse it for your key (a retired model, or a project opened after the model was closed to new accounts). So the list from `GET /models` is a guide, not a promise. To know what works before you save anything, ask:
+A provider can **list** a model and still refuse it for your key (a retired model, or a project opened after the model was closed to new accounts). So neither the catalog from `GET /models` nor the provider's own list is a promise. To know what works before you save anything, ask:
 
-`POST /company/byok/models` with `{ "provider": "google", "secret": "<your provider key>" }` (without `secret` it uses the key you saved, for the provider it was saved for). Each model of that provider in the catalog is tried with one small real request, a few at a time, and you get one answer per model, in catalog order:
+`POST /company/byok/models` with `{ "provider": "google", "secret": "<your provider key>" }` (without `secret` it uses the key you saved, for the provider it was saved for). It does two things at once:
+
+1. Every model of that provider **in our catalog** is tried with one small real request, a few at a time.
+2. It asks the **provider itself** which models this key can see, and adds the ones that are not in our catalog.
+
+You get one entry per model: ours first, in catalog order, then those only the provider listed.
 
 ```json
 {
   "data": {
     "provider": "google",
     "models": [
+      { "id": "gemini-3.5-flash", "available": true, "source": "catalog" },
       {
-        "id": "gemini-2.5-flash",
+        "id": "gemini-2.5-pro",
         "available": false,
+        "source": "catalog",
         "error": {
           "code": "LLM_NOT_CONFIGURED",
-          "message": "The provider does not offer the model \"gemini-2.5-flash\" to this key. Choose another model.",
+          "message": "The provider does not offer the model \"gemini-2.5-pro\" to this key. Choose another model.",
           "details": {
             "provider": "google",
             "provider_status": 404,
@@ -211,14 +218,20 @@ A provider can **list** a model and still refuse it for your key (a retired mode
           }
         }
       },
-      { "id": "gemini-3.5-flash", "available": true },
-      { "id": "gemini-3.8-flash", "available": true }
+      { "id": "gemini-4-neon", "available": null, "source": "provider" }
     ]
   }
 }
 ```
 
-Offer your users only the models with `"available": true`, then save with `PUT /company/byok`. The key is not saved or echoed. Errors are as in the test above (`422` for an unknown provider, a missing or invalid key, or no stored key for that provider). It costs a few tiny requests on your provider quota. A model can fail for a passing reason (`LLM_QUOTA_EXCEEDED`, `LLM_PROVIDER_UNAVAILABLE`): read its `error.code` before ruling it out.
+| Field       | Meaning                                                                                                                                                        |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `source`    | `catalog`: in our catalog and tried. `provider`: only the provider's own list has it.                                                                          |
+| `available` | `true`: it answered. `false`: it was tried and failed (see `error`). `null`: the provider lists it for this key but it was **not tried** (not in our catalog). |
+
+Offer your users the models with `"available": true` first; a model with `null` is a good candidate you can try with `POST /company/byok/test`. The key is not saved or echoed. Errors are as in the test above (`422` for an unknown provider, a missing or invalid key, or no stored key for that provider). It costs a few tiny requests on your provider quota. A model can fail for a passing reason (`LLM_QUOTA_EXCEEDED`, `LLM_PROVIDER_UNAVAILABLE`): read its `error.code` before ruling it out. If the provider's own list cannot be had, you still get the catalog models.
+
+The catalog itself only grows: models are never removed from it, because older accounts still use them.
 
 `422` means there is nothing to test: no provider connected and no body, an unknown provider, or a missing model or key (`details.fields` says which). The key is never echoed. The test uses a little of your provider quota, as one short message would.
 
