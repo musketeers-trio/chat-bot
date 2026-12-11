@@ -14,7 +14,7 @@ import {
   createCompanyOfRun,
   pgPool,
 } from "@chatbot/adapters-persistence";
-import { EgressSkillInvoker } from "@chatbot/adapters-skills";
+import { HttpSkillExecutor, HttpSkillInvoker, createRunTools } from "@chatbot/adapters-skills";
 import { BullRunQueue } from "@chatbot/adapters-queue";
 import {
   createLogger,
@@ -22,11 +22,7 @@ import {
   createOtelMeter,
   startTelemetry,
 } from "@chatbot/adapters-observability";
-import {
-  createRunToolsResolver,
-  createSkillExecutor,
-  type RunEngineDeps,
-} from "@chatbot/application";
+import type { RunEngineDeps } from "@chatbot/application";
 import { DEFAULT_RUN_LIMITS, asInstant, type RunConfiguration } from "@chatbot/domain";
 import type { RunConfigurationSource, SkillExecutor } from "@chatbot/ports";
 import { Redis } from "ioredis";
@@ -74,48 +70,48 @@ export function composeWorker(config: WorkerConfig): ComposedWorker {
   const queue = new BullRunQueue({ redisUrl: config.redisUrl, concurrency: config.concurrency });
 
   const persistence = new PostgresPersistence(pgPool(pool));
+  const consoleStore = new PostgresConsoleStore(pgPool(pool));
   const platformLlm =
     config.llm.provider === "gemini"
       ? new GeminiProvider({ apiKey: config.llm.apiKey })
       : new FakeLlmProvider(scripts.plainAnswer("This is the fake model."));
 
-  const store = new PostgresConsoleStore(pgPool(pool));
-  const companyOf = createCompanyOfRun({ persistence, store });
   const secrets =
     config.secretsKek === undefined ? undefined : new AesGcmSecretBox(config.secretsKek);
-  const registry = new PostgresSkillRegistry(pgPool(pool));
+  const companyOf = createCompanyOfRun({ persistence, store: consoleStore });
+  const skillRegistry = new PostgresSkillRegistry(pgPool(pool));
   const clock = { now: () => asInstant(Date.now()) };
+  // The company's own skills. Their secrets are sealed, so without the key none can be called.
+  const skills =
+    secrets === undefined
+      ? undefined
+      : {
+          skills: new HttpSkillExecutor({
+            persistence,
+            companyOf,
+            registry: skillRegistry,
+            secrets,
+            clock,
+            invoker: new HttpSkillInvoker({
+              egress: new SafeEgressClient({ allowLocal: config.egressAllowLocal }),
+              signer: new StandardWebhookSigner(),
+              clock,
+            }),
+          }),
+          resolveTools: createRunTools({ companyOf, registry: skillRegistry }),
+        };
 
   const engine: RunEngineDeps = {
     persistence,
     llm: platformLlm,
     // Each run uses its company's own provider key when it has one (same rule as the API).
     resolveLlm: createByokResolver({
-      store,
-      companyOf,
+      store: consoleStore,
       ...(secrets === undefined ? {} : { secrets }),
       platform: platformLlm,
+      companyOf,
     }),
-    // ...and its own skills, called through the egress client (the only way out to a company's URL).
-    // Offered only when they can run, so the model is never given a tool that always fails.
-    ...(secrets === undefined
-      ? {}
-      : { resolveTools: createRunToolsResolver({ companyOf, registry }) }),
-    skills:
-      secrets === undefined
-        ? noSkills
-        : createSkillExecutor({
-            persistence,
-            companyOf,
-            registry,
-            secrets,
-            clock,
-            invoker: new EgressSkillInvoker({
-              egress: new SafeEgressClient(),
-              signer: new StandardWebhookSigner(),
-              clock,
-            }),
-          }),
+    ...(skills ?? { skills: noSkills }),
     digest: new NodeDigest(),
     events: new RedisEventBus(redis),
     configurations: staticConfiguration(config),

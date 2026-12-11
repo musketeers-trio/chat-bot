@@ -1,6 +1,6 @@
 # Frontend integration guide (MVP)
 
-> Looking for how a _company_ gets started (sign-up, approval, keys)? See [company-onboarding.md](company-onboarding.md). For the API a company uses from its own server (including skills), see [api.md](api.md).
+> Looking for how a _company_ gets started (sign-up, approval, keys)? See [company-onboarding.md](company-onboarding.md). For the API a company uses from its own server (including skills), see [api-reference.md](api-reference.md).
 
 How a web front end talks to the chatbot API. This is the **MVP surface**: one tenant, one bot, one shared API key, Gemini as the model. It is a strict subset of the planned `/api/v1`: routes, envelope and event names will not change when real authentication arrives (F2).
 
@@ -352,24 +352,9 @@ Roles: `company` (a company admin) and `super` (platform team). A resource outsi
 
 ### The signed-in company (`company`)
 
-`GET /company`, `POST /company/acknowledge` (clears the one-time `notice`), `POST /company/resubmit` (only when `rejected`), `PUT /company/rules` (body `{ rules: { only_my_business, no_prices, handoff, hide_personal_data, extra }, limits: { rpm, monthly_tokens } }`; limits are clamped under `cap`), `PUT /company/byok` (body `{ provider, model, secret }`), `DELETE /company/byok`, and the skills routes below.
+`GET /company`, `POST /company/acknowledge` (clears the one-time `notice`), `POST /company/resubmit` (only when `rejected`), `PUT /company/rules` (body `{ rules: { only_my_business, no_prices, handoff, hide_personal_data, extra }, limits: { rpm, monthly_tokens } }`; limits are clamped under `cap`), `GET /models` (providers and models from the database; `?provider=` filters), `GET|PUT|DELETE /company/byok` (`PUT` body `{ provider, model, secret }`), `POST /company/byok/models` (`{ provider, secret? }`: tries each catalog model with the key, and adds the models the provider itself lists for it, untried with `available: null`), `POST /company/byok/test` (optional body `{ provider, model, secret }` to test a key before saving it; answers a report `{ ok, provider, model, duration_ms, error? }`). The company's own `mk_live_` key reaches `/models`, `/company/byok` and `/skills` too; see [api-reference.md](api-reference.md).
 
 `rules`, `limits` and `byok` need the company to be `approved` (otherwise `422`). **BYOK:** the provider key is stored **encrypted** in the database (AES-256-GCM, tied to the company, with the server's `SECRETS_KEK`), and only the provider, the model and the last four characters are ever returned. If the server has no `SECRETS_KEK`, saving a key answers `500` and stores nothing. A conversation started with a company key answers with that company's own key; the console chat falls back to the platform's model when no key is connected (see "Company API keys" below).
-
-### The company's skills (`company`, approved)
-
-The assistant's abilities in the company's own system. Full guide: [company-onboarding.md](company-onboarding.md) section 9. These routes need the console's key and `X-User-Id`; a company API key gets `404`. They need `SECRETS_KEK` on the server (otherwise `500` and nothing is stored).
-
-| Route                                     | Body (`snake_case`)                                                                                                                                                                                 | Answer                                                               |
-| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| `GET /company/skills`                     | -                                                                                                                                                                                                   | The list of skills (never with a secret)                             |
-| `POST /company/skills`                    | `slug`, `description`, `url`, `input_schema` required; `kind` (`webhook` or `http`), `method`, `access` (`read` or `write`), `auth` (`none` or `user_token`), `confirm`, `timeout_ms`, `idempotent` | `201` `{ skill, secret, advice }`. **The `secret` is shown once.**   |
-| `PUT /company/skills/{id}`                | Any of `description`, `url`, `method`, `access`, `auth`, `confirm`, `input_schema`, `timeout_ms`, `idempotent`, `enabled`                                                                           | `{ skill, advice }`. A change that affects the call bumps `version`. |
-| `POST /company/skills/{id}/test`          | `{ arguments }` (an object that fits the schema, up to 16 KB)                                                                                                                                       | `{ ok, status, duration_ms, message }`. It is a real call.           |
-| `POST /company/skills/{id}/rotate-secret` | -                                                                                                                                                                                                   | `{ skill, secret }`. The old secret stops at once.                   |
-| `DELETE /company/skills/{id}`             | -                                                                                                                                                                                                   | `{ deleted: true }`                                                  |
-
-A skill is `{ id, slug, description, url, kind, method, access, auth, confirm, input_schema, timeout_ms, idempotent, enabled, version, created_at, updated_at }`. `422` names the failing field in `details.fields` (a bad URL or slug, a `{placeholder}` that is not a required argument, a webhook with a method other than `POST`, `user_token` on a webhook, `confirm: false` on a write with `user_token`, a schema outside the strict form). `404` for a skill of another company.
 
 ### User management (platform team) and own password
 
@@ -394,6 +379,23 @@ A company calls the chat routes with its own key as `Authorization: Bearer mk_li
 - If the provider rejects the company's key the run ends `failed` with `LLM_KEY_INVALID`. The worker process (when run separately from the API) also needs `SECRETS_KEK`, the same value as the API's, to open stored keys.
 
 Walkthrough for the company's developers: [company-onboarding.md](company-onboarding.md) section 7.
+
+### Skills (company console and company API key)
+
+The company's own capabilities for the assistant. Two callers reach these routes and see the same data: the console's shared key with `X-User-Id` of a **company** user, and the company's own `mk_live_` key (`Authorization: Bearer mk_live_...`, no `X-User-Id`), so a company can register and manage skills from its own systems. Platform staff get `404`, and another company's skill ids answer `404`. There are no per-key scopes yet: any active key of the company can manage its skills. Creating, editing, rotating and testing need the company to be `approved` (otherwise `422`). All of them need `SECRETS_KEK` on the server (otherwise `500`).
+
+| Route                             | Body                                                                                                                      | Answer                                                                             |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `GET /skills`                     | -                                                                                                                         | `[ skill ]`, ordered by `slug`                                                     |
+| `POST /skills`                    | `{ slug, description, url, input_schema, kind?, method?, access?, auth?, confirm?, timeout_ms?, idempotent? }`            | `201` `{ skill, secret, advice }`. **`secret` (`whsec_...`) is shown once.**       |
+| `PATCH /skills/{id}`              | any of `description`, `url`, `method`, `access`, `auth`, `confirm`, `input_schema`, `timeout_ms`, `idempotent`, `enabled` | `{ skill, advice }`. A change to what the assistant sees or calls bumps `version`. |
+| `DELETE /skills/{id}`             | -                                                                                                                         | `{ id, deleted: true }`                                                            |
+| `POST /skills/{id}/rotate-secret` | -                                                                                                                         | `{ skill, secret }`. The old secret stops working at once.                         |
+| `POST /skills/{id}/test`          | `{ arguments }`                                                                                                           | `{ ok, status, duration_ms, message }`. Sends a signed call with `mode: "test"`.   |
+
+A `skill` is `{ id, slug, description, url, kind, method, access, auth, confirm, input_schema, timeout_ms, idempotent, enabled, version, created_at, updated_at }`. `kind` is `webhook` (the default: the platform's signed `POST` envelope) or `http` (a plain call to an API the company already has, with `{param}` in the path, `method`, and optionally `auth: "user_token"` to act with the person's token). `access` is `read` or `write`; `confirm` (default on for a write) makes the run wait for a person to approve each call (`/runs/{id}/approvals`). The signing secret is never part of it, not even sealed. `slug` matches `^[a-z][a-z0-9_]{1,63}$` (no `__`) and is the tool name the model sees. `url` must be `https` and public (a name or address that resolves to a private range is refused at call time as well). `input_schema` must be in the strict subset: `type: "object"`, `additionalProperties: false`, every property listed in `required`, an optional one written as `["string", "null"]`; keywords outside `type`, `description`, `enum`, `items`, `properties`, `required`, `additionalProperties` are refused. A company may have 50 skills. Errors: `422 VALIDATION_FAILED` with `details.fields` (`slug`, `description`, `url`, `input_schema`, `timeout_ms`, `arguments`), `409 CONFLICT` for a taken `slug`.
+
+How the assistant uses them, what the company's server receives and how it verifies the signature: [company-onboarding.md](company-onboarding.md) section 6b and [api-reference.md](api-reference.md).
 
 ### Platform API keys (both roles)
 

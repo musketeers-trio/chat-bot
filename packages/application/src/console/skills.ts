@@ -100,11 +100,16 @@ async function context(deps: ConsoleDeps, actor: Actor, opts: { approved: boolea
  * Syntax only: the real check (which addresses the name resolves to) runs on every call, because
  * DNS can change. This just refuses what can never be right, early and with a clear message.
  */
-function urlProblem(value: string): string | undefined {
+function urlProblem(value: string, allowLocal: boolean): string | undefined {
   if (value.length === 0 || value.length > MAX_URL) return "The URL is empty or too long";
   if (/\s/.test(value)) return "The URL is not valid";
-  if (!/^https:\/\//i.test(value)) return "The URL must start with https://";
-  const authority = value.slice("https://".length).split(/[/?#]/, 1)[0] ?? "";
+  const scheme = /^https:\/\//i.test(value)
+    ? "https://"
+    : allowLocal && /^http:\/\//i.test(value)
+      ? "http://"
+      : "";
+  if (scheme === "") return "The URL must start with https://";
+  const authority = value.slice(scheme.length).split(/[/?#]/, 1)[0] ?? "";
   if (authority === "") return "The URL is not valid";
   if (authority.includes("@")) return "The URL must not contain a user or password";
   const host = authority
@@ -112,6 +117,7 @@ function urlProblem(value: string): string | undefined {
     .replace(/^\[|\]$/g, "")
     .toLowerCase();
   if (host === "") return "The URL is not valid";
+  if (allowLocal) return undefined;
   if (
     host === "localhost" ||
     host.endsWith(".localhost") ||
@@ -232,12 +238,15 @@ const mustConfirm = (auth: string, access: string): boolean =>
 
 const defaultAccess = (method: string): SkillAccess => (method === "GET" ? "read" : "write");
 
-function checkFields(input: {
-  description?: string;
-  url?: string;
-  inputSchema?: unknown;
-  timeoutMs?: number;
-}) {
+function checkFields(
+  input: {
+    description?: string;
+    url?: string;
+    inputSchema?: unknown;
+    timeoutMs?: number;
+  },
+  allowLocalUrls: boolean,
+) {
   if (input.description !== undefined) {
     const text = input.description.trim();
     if (text.length < 10 || text.length > MAX_DESCRIPTION) {
@@ -248,7 +257,7 @@ function checkFields(input: {
     }
   }
   if (input.url !== undefined) {
-    const problem = urlProblem(input.url.trim());
+    const problem = urlProblem(input.url.trim(), allowLocalUrls);
     if (problem !== undefined) return invalid(problem, "url");
   }
   if (input.inputSchema !== undefined) {
@@ -292,12 +301,15 @@ export async function createSkill(
       ),
     );
   }
-  const problem = checkFields({
-    description: input.description,
-    url: input.url,
-    inputSchema: input.inputSchema,
-    ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
-  });
+  const problem = checkFields(
+    {
+      description: input.description,
+      url: input.url,
+      inputSchema: input.inputSchema,
+      ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+    },
+    ctx.value.skills.allowLocalUrls === true,
+  );
   if (problem !== undefined) return err(problem);
   const kind = input.kind ?? "webhook";
   const method = input.method ?? "POST";
@@ -361,12 +373,15 @@ export async function updateSkill(
   const { registry } = ctx.value.skills;
   const current = await registry.get(ctx.value.company.id, skillId);
   if (current === undefined) return err(notFound("Skill"));
-  const problem = checkFields({
-    ...(changes.description === undefined ? {} : { description: changes.description }),
-    ...(changes.url === undefined ? {} : { url: changes.url }),
-    ...(changes.inputSchema === undefined ? {} : { inputSchema: changes.inputSchema }),
-    ...(changes.timeoutMs === undefined ? {} : { timeoutMs: changes.timeoutMs }),
-  });
+  const problem = checkFields(
+    {
+      ...(changes.description === undefined ? {} : { description: changes.description }),
+      ...(changes.url === undefined ? {} : { url: changes.url }),
+      ...(changes.inputSchema === undefined ? {} : { inputSchema: changes.inputSchema }),
+      ...(changes.timeoutMs === undefined ? {} : { timeoutMs: changes.timeoutMs }),
+    },
+    ctx.value.skills.allowLocalUrls === true,
+  );
   if (problem !== undefined) return err(problem);
 
   const description = changes.description?.trim() ?? current.description;

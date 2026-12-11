@@ -5,16 +5,11 @@ import {
   scripts,
 } from "@chatbot/adapters-llm";
 import { NodeDigest } from "@chatbot/adapters-crypto";
+import { HttpSkillExecutor, createRunTools } from "@chatbot/adapters-skills";
 import { createNoopTracer, createOtelMeter } from "@chatbot/adapters-observability";
 import { MemoryEventBus, createCompanyOfRun } from "@chatbot/adapters-persistence";
 import { MemoryRunQueue } from "@chatbot/adapters-queue";
-import {
-  createRunToolsResolver,
-  createSkillExecutor,
-  processRunJob,
-  type ConsoleDeps,
-  type RunEngineDeps,
-} from "@chatbot/application";
+import { processRunJob, type ConsoleDeps, type RunEngineDeps } from "@chatbot/application";
 import { DEFAULT_RUN_LIMITS, type RunConfiguration } from "@chatbot/domain";
 import type {
   Clock,
@@ -75,40 +70,42 @@ export function createStandalone(deps: StandaloneDeps): StandaloneRuntime {
         tools: [],
       }),
   };
-  // With accounts, each run uses its company's own provider key and its own skills.
   const companyOf =
     deps.console === undefined
       ? undefined
       : createCompanyOfRun({ persistence: deps.persistence, store: deps.console.store });
-  const skillDeps = deps.console?.skills;
-  const secrets = deps.console?.secrets;
+  // The company's own skills: offered to the model per run and executed with the signed call.
+  const skills =
+    deps.console?.skills === undefined ||
+    deps.console.secrets === undefined ||
+    companyOf === undefined
+      ? undefined
+      : {
+          skills: new HttpSkillExecutor({
+            persistence: deps.persistence,
+            companyOf,
+            registry: deps.console.skills.registry,
+            secrets: deps.console.secrets,
+            invoker: deps.console.skills.invoker,
+            clock: deps.clock,
+          }),
+          resolveTools: createRunTools({ companyOf, registry: deps.console.skills.registry }),
+        };
   const engine: RunEngineDeps = {
     persistence: deps.persistence,
     llm: deps.llm,
+    // With accounts, each run uses its company's own provider key (see createByokResolver).
     ...(deps.console === undefined || companyOf === undefined
       ? {}
       : {
           resolveLlm: createByokResolver({
             store: deps.console.store,
             companyOf,
-            ...(secrets === undefined ? {} : { secrets }),
+            ...(deps.console.secrets === undefined ? {} : { secrets: deps.console.secrets }),
             platform: deps.llm,
           }),
         }),
-    ...(companyOf === undefined || skillDeps === undefined || secrets === undefined
-      ? {}
-      : { resolveTools: createRunToolsResolver({ companyOf, registry: skillDeps.registry }) }),
-    skills:
-      companyOf === undefined || skillDeps === undefined || secrets === undefined
-        ? noSkills
-        : createSkillExecutor({
-            persistence: deps.persistence,
-            companyOf,
-            registry: skillDeps.registry,
-            secrets,
-            invoker: skillDeps.invoker,
-            clock: deps.clock,
-          }),
+    ...(skills ?? { skills: noSkills }),
     digest: new NodeDigest(),
     events,
     configurations,

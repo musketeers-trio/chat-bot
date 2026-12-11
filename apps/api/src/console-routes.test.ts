@@ -709,7 +709,7 @@ describe("skills", () => {
 
   it("creates, lists, updates, tests, rotates and deletes a skill, showing the secret only once", async () => {
     const { call, ana } = await approved();
-    const created = await call("POST", "/company/skills", { user: ana.userId, body });
+    const created = await call("POST", "/skills", { user: ana.userId, body });
     expect(created.status).toBe(201);
     expect(created.json.data.secret).toMatch(/^whsec_/);
     expect(created.json.data.skill).toMatchObject({
@@ -724,17 +724,17 @@ describe("skills", () => {
     });
     const id = created.json.data.skill.id as string;
 
-    const list = await call("GET", "/company/skills", { user: ana.userId });
+    const list = await call("GET", "/skills", { user: ana.userId });
     expect(list.json.data).toHaveLength(1);
     expect(JSON.stringify(list.json)).not.toMatch(/whsec_|secret|sealed/i);
 
-    const updated = await call("PUT", `/company/skills/${id}`, {
+    const updated = await call("PATCH", `/skills/${id}`, {
       user: ana.userId,
       body: { method: "PATCH", enabled: false },
     });
     expect(updated.json.data.skill).toMatchObject({ method: "PATCH", enabled: false, version: 2 });
 
-    const tested = await call("POST", `/company/skills/${id}/test`, {
+    const tested = await call("POST", `/skills/${id}/test`, {
       user: ana.userId,
       body: { arguments: { id: "1", address: "x" } },
     });
@@ -745,25 +745,25 @@ describe("skills", () => {
       message: '{"id":7}',
     });
 
-    const rotated = await call("POST", `/company/skills/${id}/rotate-secret`, { user: ana.userId });
+    const rotated = await call("POST", `/skills/${id}/rotate-secret`, { user: ana.userId });
     expect(rotated.json.data.secret).toMatch(/^whsec_/);
     expect(rotated.json.data.secret).not.toBe(created.json.data.secret);
     expect(JSON.stringify(rotated.json.data.skill)).not.toMatch(/whsec_|sealed/i);
 
-    expect((await call("DELETE", `/company/skills/${id}`, { user: ana.userId })).status).toBe(200);
-    expect((await call("GET", "/company/skills", { user: ana.userId })).json.data).toEqual([]);
+    expect((await call("DELETE", `/skills/${id}`, { user: ana.userId })).status).toBe(200);
+    expect((await call("GET", "/skills", { user: ana.userId })).json.data).toEqual([]);
   });
 
   it("shows whether a skill asks for confirmation, and refuses to switch it off for a write with the person's credential", async () => {
     const { call, ana } = await approved();
-    const created = await call("POST", "/company/skills", { user: ana.userId, body });
+    const created = await call("POST", "/skills", { user: ana.userId, body });
     expect(created.json.data.skill.confirm).toBe(true);
-    const off = await call("POST", "/company/skills", {
+    const off = await call("POST", "/skills", {
       user: ana.userId,
       body: { ...body, slug: "second_one", confirm: false },
     });
     expect([off.status, off.json.error?.code]).toEqual([422, "VALIDATION_FAILED"]);
-    const signed = await call("POST", "/company/skills", {
+    const signed = await call("POST", "/skills", {
       user: ana.userId,
       body: { ...body, slug: "signed_one", auth: "none", confirm: false },
     });
@@ -772,28 +772,28 @@ describe("skills", () => {
 
   it("answers 422 for a skill that can never work, naming the field", async () => {
     const { call, ana } = await approved();
-    const r = await call("POST", "/company/skills", {
+    const r = await call("POST", "/skills", {
       user: ana.userId,
       body: { ...body, url: "https://api.example.com/v1/{missing}" },
     });
     expect([r.status, r.json.error?.code]).toEqual([422, "VALIDATION_FAILED"]);
   });
 
-  it("keeps a company's skills from another company and from a company API key", async () => {
+  it("keeps a company's skills from another company and from an anonymous caller", async () => {
     const { call, ana, bob } = await approved();
-    const created = await call("POST", "/company/skills", { user: ana.userId, body });
+    const created = await call("POST", "/skills", { user: ana.userId, body });
     const id = created.json.data.skill.id as string;
-    expect((await call("GET", "/company/skills", { user: bob.userId })).json.data).toEqual([]);
+    expect((await call("GET", "/skills", { user: bob.userId })).json.data).toEqual([]);
     for (const [method, url] of [
-      ["PUT", `/company/skills/${id}`],
-      ["DELETE", `/company/skills/${id}`],
-      ["POST", `/company/skills/${id}/test`],
-      ["POST", `/company/skills/${id}/rotate-secret`],
+      ["PATCH", `/skills/${id}`],
+      ["DELETE", `/skills/${id}`],
+      ["POST", `/skills/${id}/test`],
+      ["POST", `/skills/${id}/rotate-secret`],
     ] as const) {
       const r = await call(method, url, { user: bob.userId, body: {} });
       expect([method, r.status]).toEqual([method, 404]);
     }
-    const anon = await call("GET", "/company/skills");
+    const anon = await call("GET", "/skills");
     expect(anon.status).toBe(401);
   });
 });

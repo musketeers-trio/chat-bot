@@ -264,6 +264,31 @@ describe("executeRun: tools", () => {
 });
 
 describe("executeRun: provider failure and limits", () => {
+  it("keeps what the provider said (details) on the failed run, so the company can read it", async () => {
+    const w = createWorld({
+      script: scripts.providerError({
+        code: "LLM_NOT_CONFIGURED",
+        message: "The provider does not offer the model to this key",
+        fault: "tenant",
+        details: {
+          provider: "google",
+          provider_status: 404,
+          provider_message: "no longer available",
+        },
+      }),
+    });
+    const runId = await w.send(await w.conversation(), "hi");
+    await w.execute(runId);
+    expect((await w.run(runId))?.error).toMatchObject({
+      code: "LLM_NOT_CONFIGURED",
+      details: {
+        provider: "google",
+        provider_status: 404,
+        provider_message: "no longer available",
+      },
+    });
+  });
+
   it("fails with the provider's tenant-fault code and emits error, run.failed, done", async () => {
     const w = createWorld({
       script: scripts.providerError({
@@ -662,8 +687,8 @@ describe("executeRun: provider chosen per run", () => {
 });
 
 describe("executeRun: tools resolved per run", () => {
-  const spy = (id: string, inner: LlmProvider, seen: LlmRequest[]): LlmProvider => ({
-    id,
+  const spyTools = (inner: LlmProvider, seen: LlmRequest[]): LlmProvider => ({
+    id: inner.id,
     capabilities: (m) => inner.capabilities(m),
     stream: (request): AsyncIterable<LlmStreamPart> => {
       seen.push(request);
@@ -671,41 +696,45 @@ describe("executeRun: tools resolved per run", () => {
     },
   });
 
-  it("offers the resolved tools to the model next to the bot version's, and runs a call to one", async () => {
+  it("offers the resolved tools to the model, sorted by name, and runs a call to one of them", async () => {
     const seen: LlmRequest[] = [];
     const w = createWorld({
-      script: scripts.toolThenRecover("create_service", { address: "x" }, "Done."),
-      tools: [tool("crm__lookup")],
-      skills: { create_service: () => Promise.resolve({ ok: true, data: { id: 1 } }) },
-      wrapLlm: (inner) => spy("platform", inner, seen),
+      script: scripts.oneTool("zeta__go", { id: 1 }, "Done."),
+      wrapLlm: (inner) => spyTools(inner, seen),
+      skills: { zeta__go: ok(5) },
     });
-    const runId = await w.send(await w.conversation(), "tow please");
+    const conversation = await w.conversation();
+    const runId = await w.send(conversation, "go");
     const deps = {
       ...w.deps,
-      resolveTools: () => Promise.resolve([tool("create_service")]),
+      resolveTools: () => Promise.resolve([tool("zeta__go"), tool("alpha__go")]),
     };
     expect(await w.execute(runId, deps)).toEqual({ kind: "completed" });
-    expect(seen[0]?.tools.map((t) => t.name)).toEqual(["crm__lookup", "create_service"]);
-    const own = (await w.eventsOf(runId)).map((e) => e.type);
-    expect(own).toContain("tool_call.ready");
-    expect(own).not.toContain("tool.error");
+    expect(seen[0]?.tools.map((t) => t.name)).toEqual(["alpha__go", "zeta__go"]);
+    expect(w.skills.effects.map((c) => c.skill)).toEqual(["zeta__go"]);
   });
 
   it("keeps the bot version's own tool when a resolved one has the same name", async () => {
     const seen: LlmRequest[] = [];
     const w = createWorld({
       script: scripts.plainAnswer("ok"),
-      tools: [tool("same", { description: "from the bot version" })],
-      wrapLlm: (inner) => spy("platform", inner, seen),
+      tools: [tool("crm__lookup", { description: "from the bot" })],
+      wrapLlm: (inner) => spyTools(inner, seen),
     });
     const runId = await w.send(await w.conversation(), "hi");
     const deps = {
       ...w.deps,
-      resolveTools: () => Promise.resolve([tool("same", { description: "from a skill" })]),
+      resolveTools: () =>
+        Promise.resolve([
+          tool("crm__lookup", { description: "from the company" }),
+          tool("sos__other"),
+        ]),
     };
     await w.execute(runId, deps);
-    expect(seen[0]?.tools).toHaveLength(1);
-    expect(seen[0]?.tools[0]?.description).toBe("from the bot version");
+    expect(seen[0]?.tools.map((t) => [t.name, t.description])).toEqual([
+      ["crm__lookup", "from the bot"],
+      ["sos__other", expect.any(String)],
+    ]);
   });
 });
 

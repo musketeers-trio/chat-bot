@@ -1,13 +1,15 @@
+import { createProviderProbe } from "@chatbot/adapters-llm";
 import { createLogger } from "@chatbot/adapters-observability";
 import { AesGcmSecretBox, NodeApiKeyMinter, ScryptPasswordHasher } from "@chatbot/adapters-crypto";
 import {
-  NodeSigningSecretGenerator,
   SafeEgressClient,
   StandardWebhookSigner,
+  NodeSigningSecretGenerator,
 } from "@chatbot/adapters-egress";
-import { EgressSkillInvoker } from "@chatbot/adapters-skills";
+import { HttpSkillInvoker } from "@chatbot/adapters-skills";
 import {
   PostgresConsoleStore,
+  PostgresProviderCatalog,
   PostgresPersistence,
   PostgresSkillRegistry,
   RedisEventBus,
@@ -39,27 +41,29 @@ export function composeApi(config: ApiRuntimeConfig): ComposedApi {
 }
 
 /** Accounts, companies and keys live in the same database as the conversations. */
-export const consoleDeps = (pool: pg.Pool, secretsKek?: string): ConsoleDeps => ({
+export const consoleDeps = (
+  pool: pg.Pool,
+  secretsKek?: string,
+  egressAllowLocal = false,
+): ConsoleDeps => ({
   store: new PostgresConsoleStore(pgPool(pool)),
   hasher: new ScryptPasswordHasher(),
   minter: new NodeApiKeyMinter(),
   clock,
   ids,
-  ...(secretsKek === undefined
-    ? {}
-    : {
-        secrets: new AesGcmSecretBox(secretsKek),
-        // Skills need the secrets key: each skill's signing secret is stored sealed.
-        skills: {
-          registry: new PostgresSkillRegistry(pgPool(pool)),
-          secretGenerator: new NodeSigningSecretGenerator(),
-          invoker: new EgressSkillInvoker({
-            egress: new SafeEgressClient(),
-            signer: new StandardWebhookSigner(),
-            clock,
-          }),
-        },
-      }),
+  ...(secretsKek === undefined ? {} : { secrets: new AesGcmSecretBox(secretsKek) }),
+  providers: new PostgresProviderCatalog(pgPool(pool)),
+  probe: createProviderProbe(),
+  skills: {
+    registry: new PostgresSkillRegistry(pgPool(pool)),
+    secretGenerator: new NodeSigningSecretGenerator(),
+    allowLocalUrls: egressAllowLocal,
+    invoker: new HttpSkillInvoker({
+      egress: new SafeEgressClient({ allowLocal: egressAllowLocal }),
+      signer: new StandardWebhookSigner(),
+      clock,
+    }),
+  },
 });
 
 const apiConfig = (config: ApiRuntimeConfig) => ({
@@ -85,7 +89,7 @@ function composeStandalone(config: ApiRuntimeConfig): ComposedApi {
     ids,
     logger,
     config: apiConfig(config),
-    console: consoleDeps(pool, config.secretsKek),
+    console: consoleDeps(pool, config.secretsKek, config.egressAllowLocal),
   });
   return {
     listen: () => runtime.app.listen({ host: config.host, port: config.port }),
@@ -112,7 +116,7 @@ function composeApiOnly(config: ApiRuntimeConfig): ComposedApi {
     ids,
     logger,
     config: apiConfig(config),
-    console: consoleDeps(pool, config.secretsKek),
+    console: consoleDeps(pool, config.secretsKek, config.egressAllowLocal),
   };
   const app = buildApp(deps);
 

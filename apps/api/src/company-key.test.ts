@@ -75,9 +75,9 @@ async function setup() {
     llm: platformLlm,
     resolveLlm: createByokResolver({
       store,
-      companyOf: createCompanyOfRun({ persistence, store }),
       secrets,
       platform: platformLlm,
+      companyOf: createCompanyOfRun({ persistence, store }),
     }),
     skills: new FakeSkillExecutor({}),
     digest: new FakeDigest(),

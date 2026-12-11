@@ -22,7 +22,10 @@ export interface RunEngineDeps {
   readonly llm: LlmProvider;
   /** Per-run provider choice (the company's own key). Without it `llm` is always used. */
   readonly resolveLlm?: RunLlmResolver;
-  /** Skills the company registered, added to the bot version's own tools for each run. */
+  /**
+   * Per-run extra tools (the company's own skills). They are added to the bot version's tools,
+   * which win on a name clash. Without it a run only has the bot version's tools.
+   */
   readonly resolveTools?: RunToolsResolver;
   readonly skills: SkillExecutor;
   /** Binds an approval to the exact arguments of the call it is about. */

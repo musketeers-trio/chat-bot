@@ -145,7 +145,12 @@ describe("GeminiProvider", () => {
           role: "model",
           parts: [
             { text: "Checking." },
-            { functionCall: { name: "crm__lookup", args: { id: 7 } } },
+            // The model's own signature is not kept (yet), so the documented placeholder is sent
+            // on the first call of the turn: without one the API refuses the next request.
+            {
+              functionCall: { name: "crm__lookup", args: { id: 7 } },
+              thoughtSignature: "skip_thought_signature_validator",
+            },
           ],
         },
         {
@@ -162,7 +167,9 @@ describe("GeminiProvider", () => {
             {
               name: "crm__lookup",
               description: "Find",
-              parameters: { type: "object", properties: {} },
+              // JSON Schema as it is: the older `parameters` field rejects `additionalProperties`
+              // and `["string","null"]`, which every skill schema uses.
+              parametersJsonSchema: { type: "object", properties: {} },
             },
           ],
         },
@@ -203,6 +210,70 @@ describe("GeminiProvider", () => {
       new GeminiProvider({ apiKey: "k", fetch: fetchImpl }).stream(request()),
     );
     expect(parts[0]).toMatchObject({ type: "error", error: { code: "LLM_KEY_INVALID" } });
+  });
+
+  it("tells a 404 apart: the model is not available for this key (the company's choice), not an outage", async () => {
+    const { fetchImpl } = fakeFetch(
+      '{"error":{"code":404,"message":"This model models/gemini-2.5-pro is no longer available to new users LEAK"}}',
+      { status: 404 },
+    );
+    const parts = await collect(
+      new GeminiProvider({ apiKey: "k", fetch: fetchImpl }).stream(
+        request({ model: "gemini-2.5-pro" }),
+      ),
+    );
+    expect(parts).toHaveLength(1);
+    expect(parts[0]).toMatchObject({
+      type: "error",
+      error: { code: "LLM_NOT_CONFIGURED", fault: "tenant" },
+    });
+    const message = (parts[0] as { error: { message: string } }).error.message;
+    expect(message).toContain("gemini-2.5-pro");
+    expect(message).not.toContain("LEAK");
+    // What Google said travels as data, so the company can see the real reason.
+    expect((parts[0] as { error: { details: unknown } }).error.details).toEqual({
+      provider: "google",
+      provider_status: 404,
+      provider_message: expect.stringContaining("no longer available to new users") as string,
+    });
+  });
+
+  it("forwards what the provider said, cut short and with anything that looks like a key removed", async () => {
+    const { fetchImpl } = fakeFetch(
+      JSON.stringify({
+        error: {
+          code: 400,
+          status: "INVALID_ARGUMENT",
+          message: `bad request for key AIzaSyA-secret-key-0123456789abcdef and sk-LEAK-123 and my-own-key ${"x".repeat(600)}`,
+        },
+      }),
+      { status: 400 },
+    );
+    const parts = await collect(
+      new GeminiProvider({ apiKey: "my-own-key", fetch: fetchImpl }).stream(request()),
+    );
+    const details = (parts[0] as unknown as { error: { details: { provider_message: string } } })
+      .error.details;
+    expect(details).toMatchObject({
+      provider: "google",
+      provider_status: 400,
+      provider_code: "INVALID_ARGUMENT",
+    });
+    expect(details.provider_message.length).toBeLessThanOrEqual(300);
+    for (const secret of ["AIzaSyA", "LEAK", "my-own-key"]) {
+      expect(JSON.stringify(parts)).not.toContain(secret);
+    }
+  });
+
+  it("still reports the status when the provider's answer is not JSON", async () => {
+    const { fetchImpl } = fakeFetch("<html>Bad gateway</html>", { status: 502 });
+    const parts = await collect(
+      new GeminiProvider({ apiKey: "k", fetch: fetchImpl }).stream(request()),
+    );
+    expect((parts[0] as { error: { details: unknown } }).error.details).toEqual({
+      provider: "google",
+      provider_status: 502,
+    });
   });
 
   it("reports a network failure as provider unavailable", async () => {

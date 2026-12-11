@@ -33,9 +33,13 @@ const CAPABILITIES: ModelCapabilities = {
   parallelToolCalls: true,
 };
 
+/** Google's documented value for "this call has no signature I can give back". */
+const THOUGHT_SIGNATURE_SKIP = "skip_thought_signature_validator";
+
 interface GeminiPart {
   text?: string;
   functionCall?: { name: string; args?: unknown };
+  thoughtSignature?: string;
   functionResponse?: { name: string; response: JsonObject };
 }
 
@@ -85,7 +89,7 @@ export class GeminiProvider implements LlmProvider {
       return;
     }
     if (!response.ok) {
-      yield await httpFailure(response);
+      yield await httpFailure(response, request.model, this.options.apiKey);
       return;
     }
     if (response.body === null) {
@@ -136,40 +140,101 @@ export class GeminiProvider implements LlmProvider {
   }
 }
 
+const fail = (
+  code: LlmFailure["code"],
+  message: string,
+  fault: LlmFailure["fault"],
+  details?: JsonObject,
+): LlmFailure =>
+  details === undefined ? { code, message, fault } : { code, message, fault, details };
+
 const failure = (
   code: LlmFailure["code"],
   message: string,
   fault: LlmFailure["fault"],
-): LlmStreamPart => ({
-  type: "error",
-  error: { code, message, fault },
-});
+  details?: JsonObject,
+): LlmStreamPart => ({ type: "error", error: fail(code, message, fault, details) });
 
-/** Provider messages are not forwarded: they can echo request data. Only the status decides. */
-async function httpFailure(response: Response): Promise<LlmStreamPart> {
-  const status = response.status;
+const MAX_PROVIDER_MESSAGE = 300;
+
+/** Things that look like a credential, wherever the provider put them. */
+const KEY_SHAPES = /\b(?:AIza|sk-|xai-|ya29\.)[\w.-]{3,}/g;
+
+/**
+ * What the provider answered, as data for the company: the status and, when it is Google's JSON,
+ * its error code and message. The message is cut short and the key (ours to know, and anything
+ * shaped like one) is removed first, so the answer can be shown without echoing a secret.
+ */
+function providerDetails(status: number, body: string, apiKey: string): JsonObject {
+  const details: Record<string, JsonValue> = { provider: "google", provider_status: status };
+  try {
+    const error = (JSON.parse(body) as { error?: { status?: unknown; message?: unknown } }).error;
+    if (typeof error?.status === "string") details["provider_code"] = error.status.slice(0, 60);
+    if (typeof error?.message === "string" && error.message.trim() !== "") {
+      let message = error.message;
+      if (apiKey.length >= 8) message = message.split(apiKey).join("[removed]");
+      message = message.replace(KEY_SHAPES, "[removed]").replace(/\s+/g, " ").trim();
+      details["provider_message"] = message.slice(0, MAX_PROVIDER_MESSAGE);
+    }
+  } catch {
+    // Not JSON (a gateway page, for example): the status alone is what there is to say.
+  }
+  return details;
+}
+
+/**
+ * The status decides the code and the sentence we write. What the provider said travels apart, as
+ * `details`, cleaned (see `providerDetails`), never mixed into our own message.
+ */
+export function geminiHttpFailure(
+  status: number,
+  text: string,
+  model: string,
+  apiKey: string,
+): LlmFailure {
+  const details = providerDetails(status, text, apiKey);
   if (status === 401 || status === 403) {
-    return failure("LLM_KEY_INVALID", "The model provider rejected the API key", "tenant");
+    return fail("LLM_KEY_INVALID", "The model provider rejected the API key", "tenant", details);
+  }
+  if (status === 404) {
+    // Google answers 404 when this key's project cannot use the model (retired, or closed to new
+    // users). It is the company's choice of model, so it is theirs to change, not an outage.
+    return fail(
+      "LLM_NOT_CONFIGURED",
+      `The provider does not offer the model "${model}" to this key. Choose another model.`,
+      "tenant",
+      details,
+    );
   }
   if (status === 429) {
-    return failure(
+    return fail(
       "LLM_QUOTA_EXCEEDED",
       "The model provider quota or rate limit was reached",
       "tenant",
+      details,
     );
   }
   if (status === 400) {
-    const text = await response.text().catch(() => "");
     if (/API key not valid|API_KEY_INVALID/i.test(text)) {
-      return failure("LLM_KEY_INVALID", "The model provider rejected the API key", "tenant");
+      return fail("LLM_KEY_INVALID", "The model provider rejected the API key", "tenant", details);
     }
-    return failure("INTERNAL_ERROR", "The model provider rejected the request", "platform");
+    return fail("INTERNAL_ERROR", "The model provider rejected the request", "platform", details);
   }
-  return failure(
+  return fail(
     "LLM_PROVIDER_UNAVAILABLE",
     `The model provider failed (HTTP ${String(status)})`,
     "platform",
+    details,
   );
+}
+
+async function httpFailure(
+  response: Response,
+  model: string,
+  apiKey: string,
+): Promise<LlmStreamPart> {
+  const text = await response.text().catch(() => "");
+  return { type: "error", error: geminiHttpFailure(response.status, text, model, apiKey) };
 }
 
 function toBody(request: LlmRequest): Record<string, unknown> {
@@ -200,7 +265,7 @@ function toBody(request: LlmRequest): Record<string, unknown> {
               functionDeclarations: request.tools.map((t) => ({
                 name: t.name,
                 description: t.description,
-                parameters: t.inputSchema,
+                parametersJsonSchema: t.inputSchema,
               })),
             },
           ],
@@ -216,7 +281,12 @@ function toContent(
     const parts: GeminiPart[] = [];
     if (message.text !== "") parts.push({ text: message.text });
     for (const call of message.toolCalls) {
-      parts.push({ functionCall: { name: call.name, args: call.arguments } });
+      parts.push({
+        functionCall: { name: call.name, args: call.arguments },
+        // Gemini refuses a history whose first function call of a turn has no thought signature.
+        // The real one is not stored with the call yet, so send Google's documented placeholder.
+        ...(parts.some((p) => p.functionCall) ? {} : { thoughtSignature: THOUGHT_SIGNATURE_SKIP }),
+      });
     }
     return parts.length === 0 ? undefined : { role: "model", parts };
   }

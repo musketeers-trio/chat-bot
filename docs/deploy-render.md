@@ -51,6 +51,7 @@ Environment variables:
 | `DATABASE_MIGRATION_URL` | the same Neon URL                                                                                                                                             |
 | `API_KEY`                | a new secret for production, at least 24 characters (`openssl rand -hex 24`)                                                                                  |
 | `SECRETS_KEK`            | 32 random bytes, base64 (`openssl rand -base64 32`). Encrypts the companies' provider keys. **Keep a backup**: without it the saved keys cannot be recovered. |
+| `EGRESS_ALLOW_LOCAL`     | **Leave it unset.** It is for local development only, and the service refuses to start with it in production.                                                 |
 | `CORS_ORIGINS`           | your Vercel origin, for example `https://your-app.vercel.app` (no trailing slash)                                                                             |
 
 `PORT` is set by Render. The start command applies pending migrations on every start.

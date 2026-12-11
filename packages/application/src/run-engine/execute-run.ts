@@ -21,6 +21,7 @@ import {
   type ToolCallRequest,
   type ToolOutcome,
   type Usage,
+  type ToolDefinition,
 } from "@chatbot/domain";
 import type { LlmFailure, LlmProvider, Logger, RunJob, Span } from "@chatbot/ports";
 
@@ -125,9 +126,10 @@ export async function executeRun(deps: RunEngineDeps, job: RunJob): Promise<RunO
       if (chosen.value.model !== undefined) runConfig = { ...config, model: chosen.value.model };
     }
     if (deps.resolveTools !== undefined) {
-      const own = new Set(runConfig.tools.map((t) => t.name));
-      const extra = (await deps.resolveTools(run)).filter((t) => !own.has(t.name));
-      runConfig = { ...runConfig, tools: [...runConfig.tools, ...extra] };
+      runConfig = {
+        ...runConfig,
+        tools: mergeTools(runConfig.tools, await deps.resolveTools(run)),
+      };
     }
     const ctx: Ctx = {
       ...base,
@@ -142,6 +144,16 @@ export async function executeRun(deps: RunEngineDeps, job: RunJob): Promise<RunO
     log.error("run.crashed", { errorName: error instanceof Error ? error.name : "unknown" });
     throw error;
   }
+}
+
+/** The bot version's tools plus the resolved ones, in a stable order (it protects the prompt cache). */
+function mergeTools(
+  own: readonly ToolDefinition[],
+  extra: readonly ToolDefinition[],
+): readonly ToolDefinition[] {
+  const taken = new Set(own.map((t) => t.name));
+  const added = extra.filter((t) => !taken.has(t.name));
+  return [...own, ...added].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
 const emptyConfig = (run: Run): RunConfiguration => ({
@@ -376,7 +388,7 @@ async function modelStep(ctx: Ctx, index: number): Promise<ModelStepResult> {
     const error: DomainError =
       failure === undefined
         ? domainError("INTERNAL_ERROR", "The model stream ended without a result", "platform")
-        : domainError(failure.code, failure.message, failure.fault);
+        : domainError(failure.code, failure.message, failure.fault, failure.details);
     return { kind: "ended", outcome: await failWith(ctx, error, text) };
   }
 

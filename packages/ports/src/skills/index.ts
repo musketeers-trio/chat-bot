@@ -101,9 +101,10 @@ export interface SkillRegistry {
 /** One signed call to a company's endpoint. */
 export interface SkillInvocation {
   readonly url: string;
-  readonly kind: SkillKind;
-  /** `POST` for a `webhook` skill. */
-  readonly method: SkillMethod;
+  /** Default `webhook`. */
+  readonly kind?: SkillKind;
+  /** Default `POST`; always `POST` for a `webhook` skill. */
+  readonly method?: SkillMethod;
   readonly timeoutMs: number;
   readonly idempotent: boolean;
   /** The signing secret in the clear, opened just for this call. */
