@@ -271,3 +271,51 @@ describe("SafeEgressClient: real connections (development mode, local server)", 
     expect(result).toEqual({ kind: "network", reason: "Could not connect" });
   });
 });
+
+describe("SafeEgressClient: methods", () => {
+  const client = (transport: Transport) =>
+    new SafeEgressClient({ resolve: resolver("93.184.216.34"), transport });
+
+  it("keeps sending POST from post(), as before", async () => {
+    const { transport, calls } = fakeTransport();
+    await client(transport).post(request());
+    expect(calls[0]?.options["method"]).toBe("POST");
+    expect(calls[0]?.sent).toBe('{"a":1}');
+  });
+
+  it("request() sends the method it is given, to the checked address", async () => {
+    for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE"] as const) {
+      const { transport, calls } = fakeTransport();
+      const result = await client(transport).request(request({ method, body: "" }));
+      expect([method, result.kind]).toEqual([method, "response"]);
+      expect(calls[0]?.options["method"]).toBe(method);
+      expect(calls[0]?.options["host"]).toBe("93.184.216.34");
+    }
+  });
+
+  it("does not send a body or Content-Length with GET and DELETE", async () => {
+    for (const method of ["GET", "DELETE"] as const) {
+      const { transport, calls } = fakeTransport();
+      await client(transport).request(request({ method, body: '{"ignored":true}' }));
+      const headers = calls[0]?.options["headers"] as Record<string, string>;
+      expect(calls[0]?.sent).toBe("");
+      expect(headers["Content-Length"]).toBeUndefined();
+    }
+  });
+
+  it("refuses a method outside the allowed set without connecting", async () => {
+    const { transport, calls } = fakeTransport();
+    const result = await client(transport).request(request({ method: "TRACE" as never }));
+    expect(result.kind).toBe("blocked");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("applies the same destination policy to every method", async () => {
+    const { transport, calls } = fakeTransport();
+    const blockedClient = new SafeEgressClient({ resolve: resolver("10.0.0.1"), transport });
+    expect((await blockedClient.request(request({ method: "GET", body: "" }))).kind).toBe(
+      "blocked",
+    );
+    expect(calls).toHaveLength(0);
+  });
+});

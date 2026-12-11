@@ -1,4 +1,5 @@
-import { AesGcmSecretBox } from "@chatbot/adapters-crypto";
+import { AesGcmSecretBox, NodeDigest } from "@chatbot/adapters-crypto";
+import { SafeEgressClient, StandardWebhookSigner } from "@chatbot/adapters-egress";
 import {
   FakeLlmProvider,
   GeminiProvider,
@@ -8,9 +9,12 @@ import {
 import {
   PostgresConsoleStore,
   PostgresPersistence,
+  PostgresSkillRegistry,
   RedisEventBus,
+  createCompanyOfRun,
   pgPool,
 } from "@chatbot/adapters-persistence";
+import { EgressSkillInvoker } from "@chatbot/adapters-skills";
 import { BullRunQueue } from "@chatbot/adapters-queue";
 import {
   createLogger,
@@ -18,7 +22,11 @@ import {
   createOtelMeter,
   startTelemetry,
 } from "@chatbot/adapters-observability";
-import type { RunEngineDeps } from "@chatbot/application";
+import {
+  createRunToolsResolver,
+  createSkillExecutor,
+  type RunEngineDeps,
+} from "@chatbot/application";
 import { DEFAULT_RUN_LIMITS, asInstant, type RunConfiguration } from "@chatbot/domain";
 import type { RunConfigurationSource, SkillExecutor } from "@chatbot/ports";
 import { Redis } from "ioredis";
@@ -28,7 +36,7 @@ import pg from "pg";
 import type { WorkerConfig } from "../config";
 import { createRunProcessor } from "../processors";
 
-/** F1 has no skills: every call is a tool error, handed to the model as data. F3 replaces this. */
+/** Without a secrets key there are no skills: every call is a tool error, handed to the model as data. */
 const noSkills: SkillExecutor = {
   execute: () =>
     Promise.resolve({
@@ -71,22 +79,47 @@ export function composeWorker(config: WorkerConfig): ComposedWorker {
       ? new GeminiProvider({ apiKey: config.llm.apiKey })
       : new FakeLlmProvider(scripts.plainAnswer("This is the fake model."));
 
+  const store = new PostgresConsoleStore(pgPool(pool));
+  const companyOf = createCompanyOfRun({ persistence, store });
+  const secrets =
+    config.secretsKek === undefined ? undefined : new AesGcmSecretBox(config.secretsKek);
+  const registry = new PostgresSkillRegistry(pgPool(pool));
+  const clock = { now: () => asInstant(Date.now()) };
+
   const engine: RunEngineDeps = {
     persistence,
     llm: platformLlm,
     // Each run uses its company's own provider key when it has one (same rule as the API).
     resolveLlm: createByokResolver({
-      persistence,
-      store: new PostgresConsoleStore(pgPool(pool)),
-      ...(config.secretsKek === undefined
-        ? {}
-        : { secrets: new AesGcmSecretBox(config.secretsKek) }),
+      store,
+      companyOf,
+      ...(secrets === undefined ? {} : { secrets }),
       platform: platformLlm,
     }),
-    skills: noSkills,
+    // ...and its own skills, called through the egress client (the only way out to a company's URL).
+    // Offered only when they can run, so the model is never given a tool that always fails.
+    ...(secrets === undefined
+      ? {}
+      : { resolveTools: createRunToolsResolver({ companyOf, registry }) }),
+    skills:
+      secrets === undefined
+        ? noSkills
+        : createSkillExecutor({
+            persistence,
+            companyOf,
+            registry,
+            secrets,
+            clock,
+            invoker: new EgressSkillInvoker({
+              egress: new SafeEgressClient(),
+              signer: new StandardWebhookSigner(),
+              clock,
+            }),
+          }),
+    digest: new NodeDigest(),
     events: new RedisEventBus(redis),
     configurations: staticConfiguration(config),
-    clock: { now: () => asInstant(Date.now()) },
+    clock,
     ids: { next: () => randomUUID() },
     tracer: telemetry?.tracer ?? createNoopTracer(config.otelServiceName),
     meter: createOtelMeter(config.otelServiceName),

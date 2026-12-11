@@ -39,6 +39,23 @@ export function runQueueContract(name: string, create: () => Promise<RunQueueHar
         expect(handled).toEqual(["run-1"]);
       }));
 
+    it("processes a resumed run again after it finished, once per resume key", () =>
+      withHarness(async ({ queue, consumer }) => {
+        const handled: string[] = [];
+        await queue.enqueue(job("run-r"));
+        await consumer.start((j) => {
+          handled.push(j.runId);
+          return Promise.resolve();
+        });
+        await waitFor(() => handled.length >= 1);
+        // The run paused, was decided, and must go back to a worker (same run id, new key).
+        await queue.enqueue({ ...job("run-r"), resumeKey: "decision-1" });
+        await queue.enqueue({ ...job("run-r"), resumeKey: "decision-1" });
+        await waitFor(() => handled.length >= 2);
+        await sleep(100);
+        expect(handled).toEqual(["run-r", "run-r"]);
+      }));
+
     it("redelivers a job whose handler failed and completes it on a later attempt", () =>
       withHarness(async ({ queue, consumer }) => {
         const attempts: JobAttempt[] = [];

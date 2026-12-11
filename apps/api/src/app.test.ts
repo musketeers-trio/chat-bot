@@ -4,6 +4,7 @@ import { executeRun, type RunEngineDeps } from "@chatbot/application";
 import { DEFAULT_RUN_LIMITS, asBotVersionId, asRunId, asTenantId } from "@chatbot/domain";
 import {
   FakeClock,
+  FakeDigest,
   FakeSkillExecutor,
   InMemoryEventBus,
   InMemoryPersistence,
@@ -44,6 +45,7 @@ function setup(script = scripts.plainAnswer("Hello from the bot"), sseHeartbeatM
     persistence,
     llm: new FakeLlmProvider(script),
     skills: new FakeSkillExecutor({}),
+    digest: new FakeDigest(),
     events,
     configurations,
     clock,

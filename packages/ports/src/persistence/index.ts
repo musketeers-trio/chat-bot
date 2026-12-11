@@ -1,4 +1,6 @@
 import type {
+  Approval,
+  CallId,
   Conversation,
   ConversationId,
   DomainError,
@@ -77,6 +79,41 @@ export interface StepRepository {
   list(runId: RunId): Promise<readonly Step[]>;
 }
 
+export interface ApprovalRepository {
+  /** Idempotent by `(runId, callId)`: an existing approval is returned unchanged. */
+  createIfAbsent(approval: Approval): Promise<Approval>;
+  get(runId: RunId, callId: CallId): Promise<Approval | undefined>;
+  /** Oldest first. */
+  listByRun(runId: RunId): Promise<readonly Approval[]>;
+  /**
+   * Compare-and-set: decides the approval only while it is still `pending`, so two decisions
+   * cannot both win. Returns the decided approval, or `undefined` when it was not pending (or
+   * does not exist).
+   */
+  decide(
+    runId: RunId,
+    callId: CallId,
+    decision: { status: "approved" | "rejected"; decidedAt: Instant; decidedBy: string },
+  ): Promise<Approval | undefined>;
+}
+
+/**
+ * What a company's app handed over so the assistant can call its API as the person who is
+ * talking. Only the sealed form is ever stored, and it dies with the conversation.
+ */
+export interface EndUserCredential {
+  readonly sealed: string;
+  /** After this the credential is not used, whatever the company's own token says. */
+  readonly expiresAt: Instant;
+}
+
+export interface EndUserCredentialRepository {
+  /** One per conversation: the latest replaces the earlier. */
+  put(conversationId: ConversationId, credential: EndUserCredential): Promise<void>;
+  get(conversationId: ConversationId): Promise<EndUserCredential | undefined>;
+  delete(conversationId: ConversationId): Promise<void>;
+}
+
 /** Narrow read model of the pinned bot version (F6 owns the aggregate that produces it). */
 export interface RunConfigurationSource {
   load(botVersionId: BotVersionId): Promise<RunConfiguration | undefined>;
@@ -89,6 +126,8 @@ export interface TenantRepositories {
   readonly items: ItemRepository;
   readonly runs: RunRepository;
   readonly steps: StepRepository;
+  readonly endUserCredentials: EndUserCredentialRepository;
+  readonly approvals: ApprovalRepository;
 }
 
 export interface Persistence {

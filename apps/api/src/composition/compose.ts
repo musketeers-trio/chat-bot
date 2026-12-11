@@ -1,8 +1,15 @@
 import { createLogger } from "@chatbot/adapters-observability";
 import { AesGcmSecretBox, NodeApiKeyMinter, ScryptPasswordHasher } from "@chatbot/adapters-crypto";
 import {
+  NodeSigningSecretGenerator,
+  SafeEgressClient,
+  StandardWebhookSigner,
+} from "@chatbot/adapters-egress";
+import { EgressSkillInvoker } from "@chatbot/adapters-skills";
+import {
   PostgresConsoleStore,
   PostgresPersistence,
+  PostgresSkillRegistry,
   RedisEventBus,
   pgPool,
 } from "@chatbot/adapters-persistence";
@@ -38,7 +45,21 @@ export const consoleDeps = (pool: pg.Pool, secretsKek?: string): ConsoleDeps => 
   minter: new NodeApiKeyMinter(),
   clock,
   ids,
-  ...(secretsKek === undefined ? {} : { secrets: new AesGcmSecretBox(secretsKek) }),
+  ...(secretsKek === undefined
+    ? {}
+    : {
+        secrets: new AesGcmSecretBox(secretsKek),
+        // Skills need the secrets key: each skill's signing secret is stored sealed.
+        skills: {
+          registry: new PostgresSkillRegistry(pgPool(pool)),
+          secretGenerator: new NodeSigningSecretGenerator(),
+          invoker: new EgressSkillInvoker({
+            egress: new SafeEgressClient(),
+            signer: new StandardWebhookSigner(),
+            clock,
+          }),
+        },
+      }),
 });
 
 const apiConfig = (config: ApiRuntimeConfig) => ({

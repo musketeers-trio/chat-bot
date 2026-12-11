@@ -59,7 +59,10 @@ export class BullRunQueue implements RunQueue, RunJobConsumer {
 
   async enqueue(job: RunJob): Promise<void> {
     // Ids only: never message content or secrets.
-    await this.queue.add("run", { tenantId: job.tenantId, runId: job.runId }, { jobId: job.runId });
+    // A resume has its own job id: the run's first job may still be remembered as finished, and
+    // the same id would be dropped as a duplicate. BullMQ ids cannot contain ":".
+    const jobId = job.resumeKey === undefined ? job.runId : `${job.runId}_resume_${job.resumeKey}`;
+    await this.queue.add("run", { tenantId: job.tenantId, runId: job.runId }, { jobId });
   }
 
   async remove(runId: RunId): Promise<boolean> {

@@ -12,19 +12,25 @@ import {
   type RunId,
   type TenantId,
 } from "@chatbot/domain";
-import type { Clock, IdGenerator, Persistence, RunQueue } from "@chatbot/ports";
+import type { Clock, IdGenerator, Persistence, RunQueue, SecretBox } from "@chatbot/ports";
+
+import { sealEndUserCredential, type EndUserTokenInput } from "./end-user-credential";
 
 export interface HandleMessageDeps {
   readonly persistence: Persistence;
   readonly queue: RunQueue;
   readonly clock: Clock;
   readonly ids: IdGenerator;
+  /** Needed only to keep the credential of the person who is talking (it is sealed). */
+  readonly secrets?: SecretBox;
 }
 
 export interface HandleMessageCommand {
   readonly tenantId: TenantId;
   readonly conversationId: ConversationId;
   readonly text: string;
+  /** A fresh credential for the person who is talking. It replaces the stored one. */
+  readonly endUserToken?: EndUserTokenInput;
 }
 
 export interface HandleMessageOutput {
@@ -56,6 +62,11 @@ export async function handleMessage(
       const conversation = await repositories.conversations.get(command.conversationId);
       if (conversation === undefined) {
         return err(domainError("RESOURCE_NOT_FOUND", "Conversation not found", "tenant"));
+      }
+      if (command.endUserToken !== undefined) {
+        const credential = sealEndUserCredential(deps, conversation.id, command.endUserToken);
+        if (!credential.ok) return err(credential.error);
+        await repositories.endUserCredentials.put(conversation.id, credential.value);
       }
       const now = deps.clock.now();
       const runId = asRunId(deps.ids.next());

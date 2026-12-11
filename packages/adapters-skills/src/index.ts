@@ -1,4 +1,5 @@
-// Placeholder created in Phase 0. Replace as the phases listed in README.md are implemented.
+export * from "./invoker/egress-skill-invoker";
+
 export const moduleInfo = {
   name: "@chatbot/adapters-skills",
   builtIn: ["F3", "F6", "F7"],

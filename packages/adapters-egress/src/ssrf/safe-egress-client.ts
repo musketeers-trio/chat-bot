@@ -48,6 +48,9 @@ const TLS_CODES = new Set([
   "EPROTO",
 ]);
 
+const METHODS: ReadonlySet<string> = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
+const BODYLESS: ReadonlySet<string> = new Set(["GET", "DELETE"]);
+
 const blocked = (reason: string): EgressResult => ({ kind: "blocked", reason });
 
 /**
@@ -72,7 +75,13 @@ export class SafeEgressClient implements EgressHttpClient {
     this.allowLocal = options.allowLocal ?? false;
   }
 
-  async post(request: EgressRequest): Promise<EgressResult> {
+  post(request: EgressRequest): Promise<EgressResult> {
+    return this.request({ ...request, method: "POST" });
+  }
+
+  async request(request: EgressRequest): Promise<EgressResult> {
+    const method = request.method ?? "POST";
+    if (!METHODS.has(method)) return blocked("The method is not allowed");
     let url: URL;
     try {
       url = new URL(request.url);
@@ -124,18 +133,19 @@ export class SafeEgressClient implements EgressHttpClient {
         resolve(result);
       };
 
-      const body = Buffer.from(request.body, "utf8");
+      const method = request.method ?? "POST";
+      const body = BODYLESS.has(method) ? Buffer.alloc(0) : Buffer.from(request.body, "utf8");
       const options: RequestOptions & { servername?: string } = {
         host: target.address,
         family: target.family,
         port: url.port === "" ? (protocol === "https:" ? 443 : 80) : Number(url.port),
-        method: "POST",
+        method,
         path: `${url.pathname}${url.search}`,
         agent: false,
         headers: {
           ...request.headers,
           Host: url.host,
-          "Content-Length": String(body.length),
+          ...(BODYLESS.has(method) ? {} : { "Content-Length": String(body.length) }),
           Connection: "close",
         },
         // SNI and certificate check use the name, not the address we connect to.

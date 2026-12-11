@@ -1,5 +1,4 @@
 import type { DomainError, Result } from "@chatbot/domain";
-import type { SkillDeps } from "./skills";
 import type {
   ApiKeyMinter,
   Clock,
@@ -7,8 +6,18 @@ import type {
   IdGenerator,
   PasswordHasher,
   SecretBox,
+  SigningSecretGenerator,
+  SkillInvoker,
+  SkillRegistry,
   UserRole,
 } from "@chatbot/ports";
+
+/** What the skills use cases need besides the console's own dependencies. */
+export interface SkillDeps {
+  readonly registry: SkillRegistry;
+  readonly secretGenerator: SigningSecretGenerator;
+  readonly invoker: SkillInvoker;
+}
 
 export interface ConsoleDeps {
   readonly store: ConsoleStore;

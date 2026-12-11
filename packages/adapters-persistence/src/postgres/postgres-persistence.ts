@@ -11,6 +11,7 @@ import {
   ok,
   parseItemJson,
   transitionRun,
+  type Approval,
   type Conversation,
   type DomainError,
   type Item,
@@ -23,7 +24,9 @@ import {
   type Usage,
 } from "@chatbot/domain";
 import type {
+  ApprovalRepository,
   ConversationRepository,
+  EndUserCredentialRepository,
   ItemRepository,
   Persistence,
   RunRepository,
@@ -225,6 +228,11 @@ function repositoriesFor(tenantId: TenantId, sql: SqlClient): TenantRepositories
            AND run_id IN (SELECT id FROM runs WHERE tenant_id = $1 AND conversation_id = $2)`,
         [tenantId, id],
       );
+      await sql.query(
+        `DELETE FROM approvals WHERE tenant_id = $1
+           AND run_id IN (SELECT id FROM runs WHERE tenant_id = $1 AND conversation_id = $2)`,
+        [tenantId, id],
+      );
       await sql.query(`DELETE FROM runs WHERE tenant_id = $1 AND conversation_id = $2`, [
         tenantId,
         id,
@@ -233,6 +241,10 @@ function repositoriesFor(tenantId: TenantId, sql: SqlClient): TenantRepositories
         tenantId,
         id,
       ]);
+      await sql.query(
+        `DELETE FROM end_user_credentials WHERE tenant_id = $1 AND conversation_id = $2`,
+        [tenantId, id],
+      );
       await sql.query(`DELETE FROM conversations WHERE tenant_id = $1 AND id = $2`, [tenantId, id]);
     },
     rename: async (id, title) => {
@@ -424,5 +436,102 @@ function repositoriesFor(tenantId: TenantId, sql: SqlClient): TenantRepositories
     list: listSteps,
   };
 
-  return { tenantId, conversations, items, runs, steps };
+  const endUserCredentials: EndUserCredentialRepository = {
+    put: async (conversationId, credential) => {
+      await sql.query(
+        `INSERT INTO end_user_credentials (tenant_id, conversation_id, sealed, expires_at)
+         VALUES ($1, $2, $3, ${TS("$4")})
+         ON CONFLICT (tenant_id, conversation_id)
+         DO UPDATE SET sealed = EXCLUDED.sealed, expires_at = EXCLUDED.expires_at`,
+        [tenantId, conversationId, credential.sealed, credential.expiresAt],
+      );
+    },
+    get: async (conversationId) => {
+      const { rows } = await sql.query<{ sealed: string; expires_ms: string }>(
+        `SELECT sealed, ${MS("expires_at")} AS expires_ms FROM end_user_credentials
+          WHERE tenant_id = $1 AND conversation_id = $2`,
+        [tenantId, conversationId],
+      );
+      const row = rows[0];
+      return row === undefined
+        ? undefined
+        : { sealed: row.sealed, expiresAt: asInstant(num(row.expires_ms)) };
+    },
+    delete: async (conversationId) => {
+      await sql.query(
+        `DELETE FROM end_user_credentials WHERE tenant_id = $1 AND conversation_id = $2`,
+        [tenantId, conversationId],
+      );
+    },
+  };
+
+  const APPROVAL_COLUMNS = `run_id, call_id, skill, input_hash, status, ${MS("created_at")} AS created_ms,
+    ${MS("decided_at")} AS decided_ms, decided_by`;
+  interface ApprovalRow {
+    run_id: string;
+    call_id: string;
+    skill: string;
+    input_hash: string;
+    status: Approval["status"];
+    created_ms: string;
+    decided_ms: string | null;
+    decided_by: string | null;
+  }
+  const toApproval = (row: ApprovalRow): Approval => ({
+    tenantId,
+    runId: asRunId(row.run_id),
+    callId: asCallId(row.call_id),
+    skill: row.skill,
+    inputHash: row.input_hash,
+    status: row.status,
+    createdAt: asInstant(num(row.created_ms)),
+    ...(row.decided_ms === null ? {} : { decidedAt: asInstant(num(row.decided_ms)) }),
+    ...(row.decided_by === null ? {} : { decidedBy: row.decided_by }),
+  });
+  const approvals: ApprovalRepository = {
+    createIfAbsent: async (a) => {
+      await sql.query(
+        `INSERT INTO approvals (tenant_id, run_id, call_id, skill, input_hash, status, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, ${TS("$7")})
+         ON CONFLICT (tenant_id, run_id, call_id) DO NOTHING`,
+        [tenantId, a.runId, a.callId, a.skill, a.inputHash, a.status, a.createdAt],
+      );
+      const { rows } = await sql.query<ApprovalRow>(
+        `SELECT ${APPROVAL_COLUMNS} FROM approvals
+          WHERE tenant_id = $1 AND run_id = $2 AND call_id = $3`,
+        [tenantId, a.runId, a.callId],
+      );
+      const row = rows[0];
+      if (row === undefined) throw new Error("approval was not stored");
+      return toApproval(row);
+    },
+    get: async (runId, callId) => {
+      const { rows } = await sql.query<ApprovalRow>(
+        `SELECT ${APPROVAL_COLUMNS} FROM approvals
+          WHERE tenant_id = $1 AND run_id = $2 AND call_id = $3`,
+        [tenantId, runId, callId],
+      );
+      return rows[0] === undefined ? undefined : toApproval(rows[0]);
+    },
+    listByRun: async (runId) => {
+      const { rows } = await sql.query<ApprovalRow>(
+        `SELECT ${APPROVAL_COLUMNS} FROM approvals
+          WHERE tenant_id = $1 AND run_id = $2 ORDER BY created_at, call_id`,
+        [tenantId, runId],
+      );
+      return rows.map(toApproval);
+    },
+    decide: async (runId, callId, d) => {
+      // Only a pending approval changes, so of two simultaneous decisions exactly one wins.
+      const { rows } = await sql.query<ApprovalRow>(
+        `UPDATE approvals SET status = $4, decided_at = ${TS("$5")}, decided_by = $6
+          WHERE tenant_id = $1 AND run_id = $2 AND call_id = $3 AND status = 'pending'
+          RETURNING ${APPROVAL_COLUMNS}`,
+        [tenantId, runId, callId, d.status, d.decidedAt, d.decidedBy],
+      );
+      return rows[0] === undefined ? undefined : toApproval(rows[0]);
+    },
+  };
+
+  return { tenantId, conversations, items, runs, steps, endUserCredentials, approvals };
 }

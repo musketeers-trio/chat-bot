@@ -10,7 +10,9 @@ import {
 } from "@chatbot/domain";
 import {
   cancelRun,
+  decideApproval,
   handleMessage,
+  listRunApprovals,
   startConversation,
   type ConsoleDeps,
 } from "@chatbot/application";
@@ -57,6 +59,28 @@ const PREFIX = "/api/v1";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
 const MAX_TEXT = 8_000;
+
+/**
+ * The credential of the person who is talking, from `end_user` in a request body. Absent means
+ * none was sent. A malformed one is refused here, naming the field, and never echoed back.
+ */
+function endUserTokenOf(body: unknown): { token: string; expiresAt?: number } | undefined {
+  const raw = (body as { end_user?: unknown } | undefined)?.end_user;
+  if (raw === undefined) return undefined;
+  const bad = (field: string, message: string): ApiError =>
+    new ApiError(domainError("VALIDATION_FAILED", message, "tenant", { fields: [field] }));
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw bad("end_user", "end_user must be an object");
+  }
+  const { token, expires_at: expiresAt } = raw as { token?: unknown; expires_at?: unknown };
+  if (typeof token !== "string") throw bad("end_user.token", "end_user.token must be a string");
+  if (expiresAt === undefined) return { token };
+  const parsed = typeof expiresAt === "string" ? Date.parse(expiresAt) : Number.NaN;
+  if (Number.isNaN(parsed)) {
+    throw bad("end_user.expires_at", "end_user.expires_at must be a date and time with a zone");
+  }
+  return { token, expiresAt: parsed };
+}
 const MAX_TITLE = 120;
 const ALLOWED_HEADERS = "Authorization, Content-Type, Last-Event-ID, Idempotency-Key, X-Request-Id";
 
@@ -249,12 +273,20 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
 
   if (deps.console !== undefined) registerConsoleRoutes(app, deps.console, envelope);
 
+  // The use cases seal the person's credential with the server's secrets key.
+  const withSecrets = {
+    ...deps,
+    ...(deps.console?.secrets === undefined ? {} : { secrets: deps.console.secrets }),
+  };
+
   app.post(`${PREFIX}/conversations`, async (request, reply) => {
+    const endUser = endUserTokenOf(request.body);
     const userId = await callerOf(request);
     const conversation = unwrap(
-      await startConversation(deps, {
+      await startConversation(withSecrets, {
         tenantId: request.tenantId,
         botVersionId: config.botVersionId,
+        ...(endUser === undefined ? {} : { endUserToken: endUser }),
         ...(userId === undefined ? {} : { userId }),
       }),
     );
@@ -344,11 +376,13 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
         ),
       );
     }
+    const endUser = endUserTokenOf(request.body);
     const accepted = unwrap(
-      await handleMessage(deps, {
+      await handleMessage(withSecrets, {
         tenantId: request.tenantId,
         conversationId: id as never,
         text,
+        ...(endUser === undefined ? {} : { endUserToken: endUser }),
       }),
     );
     void reply.code(202);
@@ -372,6 +406,77 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
     await ownedRun(request, id);
     const run = unwrap(await cancelRun(deps, { tenantId: request.tenantId, runId: id as never }));
     return envelope(request, toPublicRun(run));
+  });
+
+  /* Calls that wait for a person's confirmation before they run. */
+  app.get(`${PREFIX}/runs/:id/approvals`, async (request) => {
+    const run = await ownedRun(request, idParam(request, "Run"));
+    const calls = unwrap(
+      await listRunApprovals(deps, { tenantId: request.tenantId, runId: run.id }),
+    );
+    return envelope(
+      request,
+      calls.map((c) => ({
+        call_id: c.callId,
+        skill: c.skill,
+        status: c.status,
+        input_hash: c.inputHash,
+        arguments: c.arguments,
+        created_at: new Date(c.createdAt).toISOString(),
+      })),
+    );
+  });
+
+  app.post(`${PREFIX}/runs/:id/approvals`, async (request) => {
+    const run = await ownedRun(request, idParam(request, "Run"));
+    const body = (request.body ?? {}) as {
+      call_id?: unknown;
+      decision?: unknown;
+      input_hash?: unknown;
+    };
+    const bad = (field: string, message: string): ApiError =>
+      new ApiError(domainError("VALIDATION_FAILED", message, "tenant", { fields: [field] }));
+    if (typeof body.call_id !== "string" || body.call_id === "") {
+      throw bad("call_id", "call_id must be a non-empty string");
+    }
+    if (body.decision !== "approve" && body.decision !== "reject") {
+      throw bad("decision", "decision must be approve or reject");
+    }
+    if (typeof body.input_hash !== "string" || body.input_hash === "") {
+      throw bad("input_hash", "input_hash must be a non-empty string");
+    }
+    // Who decided is recorded: the company's key stands for the company, a signed-in person for themself.
+    const userId = request.companyId === "" ? await callerOf(request) : undefined;
+    const decidedBy =
+      request.companyId !== ""
+        ? `company:${request.companyId}`
+        : userId === undefined
+          ? "api"
+          : `user:${userId}`;
+    const decided = unwrap(
+      await decideApproval(deps, {
+        tenantId: request.tenantId,
+        runId: run.id,
+        callId: body.call_id as never,
+        decision: body.decision,
+        inputHash: body.input_hash,
+        decidedBy,
+      }),
+    );
+    return envelope(request, {
+      run: toPublicRun(decided.run),
+      approval: {
+        call_id: decided.approval.callId,
+        skill: decided.approval.skill,
+        status: decided.approval.status,
+        input_hash: decided.approval.inputHash,
+        decided_at:
+          decided.approval.decidedAt === undefined
+            ? null
+            : new Date(decided.approval.decidedAt).toISOString(),
+        decided_by: decided.approval.decidedBy ?? null,
+      },
+    });
   });
 
   app.get(`${PREFIX}/runs/:id/events`, async (request, reply) => {

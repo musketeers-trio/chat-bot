@@ -4,10 +4,16 @@ import type { RunId, TenantId } from "@chatbot/domain";
 export interface RunJob {
   readonly tenantId: TenantId;
   readonly runId: RunId;
+  /**
+   * Set when a paused run goes back to a worker (an approval was decided). The first job of a run
+   * is identified by the run id alone, so without a key a resume would be dropped as a duplicate.
+   * The same key twice is still one job.
+   */
+  readonly resumeKey?: string;
 }
 
 export interface RunQueue {
-  /** `jobId = runId`. Enqueueing the same run twice is a no-op. */
+  /** `jobId = runId` (plus the resume key, when there is one). Enqueueing the same job twice is a no-op. */
   enqueue(job: RunJob): Promise<void>;
   /** Removes a job that has not started. Resolves false when it already started or is unknown. */
   remove(runId: RunId): Promise<boolean>;

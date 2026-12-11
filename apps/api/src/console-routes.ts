@@ -2,14 +2,17 @@ import {
   acknowledgeNotice,
   approveCompany,
   changeOwnPassword,
+  createSkill,
   createStaff,
   createKey,
+  deleteSkill,
   getCompany,
   getOwnCompany,
   getSettings,
   listCompanies,
   listKeys,
   listLog,
+  listSkills,
   listUsers,
   login,
   reactivateCompany,
@@ -19,12 +22,15 @@ import {
   resetPassword,
   resubmitCompany,
   revokeKey,
+  rotateSkillSecret,
   saveByok,
   saveRules,
   saveSettings,
   setCap,
   setUserDisabled,
   suspendCompany,
+  testSkill,
+  updateSkill,
   type Actor,
   type ConsoleDeps,
 } from "@chatbot/application";
@@ -36,6 +42,7 @@ import {
   toPublicCompany,
   toPublicKey,
   toPublicLog,
+  toPublicSkill,
   toPublicUser,
   toPublicUserRow,
 } from "./http/public";
@@ -70,6 +77,19 @@ interface Body {
   readonly handoff?: unknown;
   readonly hide_personal_data?: unknown;
   readonly extra?: unknown;
+  readonly slug?: unknown;
+  readonly description?: unknown;
+  readonly url?: unknown;
+  readonly kind?: unknown;
+  readonly method?: unknown;
+  readonly access?: unknown;
+  readonly auth?: unknown;
+  readonly confirm?: unknown;
+  readonly input_schema?: unknown;
+  readonly timeout_ms?: unknown;
+  readonly idempotent?: unknown;
+  readonly enabled?: unknown;
+  readonly arguments?: unknown;
 }
 
 const bodyOf = (request: FastifyRequest): Body => {
@@ -77,6 +97,17 @@ const bodyOf = (request: FastifyRequest): Body => {
   return typeof body === "object" && body !== null && !Array.isArray(body) ? body : {};
 };
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
+/** A field that may be left out: `undefined` when it is, and something the use case will refuse when it is not text. */
+const optText = (value: unknown): string | undefined =>
+  value === undefined ? undefined : text(value);
+const optBool = (value: unknown): boolean | undefined =>
+  typeof value === "boolean" ? value : undefined;
+const optNumber = (value: unknown): number | undefined =>
+  value === undefined ? undefined : typeof value === "number" ? value : Number.NaN;
+/** Spreads a field into an object only when it was sent. */
+const sent = <K extends string, V>(key: K, value: V | undefined): Partial<Record<K, V>> =>
+  (value === undefined ? {} : { [key]: value }) as Partial<Record<K, V>>;
+
 const limitsOf = (value: unknown): { rpm: number; monthlyTokens: number } => {
   const v = typeof value === "object" && value !== null ? (value as Body) : {};
   return { rpm: Number(v.rpm), monthlyTokens: Number(v.monthly_tokens) };
@@ -378,6 +409,77 @@ export function registerConsoleRoutes(
   app.delete(`${PREFIX}/company/byok`, async (request) =>
     envelope(request, toPublicCompany(unwrap(await removeByok(deps, await actorOf(request))))),
   );
+
+  /* the company's skills */
+  app.get(`${PREFIX}/company/skills`, async (request) =>
+    envelope(request, unwrap(await listSkills(deps, await actorOf(request))).map(toPublicSkill)),
+  );
+  app.post(`${PREFIX}/company/skills`, async (request, reply) => {
+    const actor = await actorOf(request);
+    const b = bodyOf(request);
+    const created = unwrap(
+      await createSkill(deps, actor, {
+        slug: text(b.slug),
+        description: text(b.description),
+        url: text(b.url),
+        inputSchema: b.input_schema,
+        ...sent("kind", optText(b.kind)),
+        ...sent("method", optText(b.method)),
+        ...sent("access", optText(b.access)),
+        ...sent("auth", optText(b.auth)),
+        ...sent("confirm", optBool(b.confirm)),
+        ...sent("timeoutMs", optNumber(b.timeout_ms)),
+        ...sent("idempotent", optBool(b.idempotent)),
+      }),
+    );
+    void reply.code(201);
+    // The signing secret is returned here, once. Only its sealed form is stored.
+    return envelope(request, {
+      skill: toPublicSkill(created.skill),
+      secret: created.secret,
+      advice: created.advice,
+    });
+  });
+  app.put(`${PREFIX}/company/skills/:id`, async (request) => {
+    const actor = await actorOf(request);
+    const b = bodyOf(request);
+    const updated = unwrap(
+      await updateSkill(deps, actor, idParam(request), {
+        ...sent("description", optText(b.description)),
+        ...sent("url", optText(b.url)),
+        ...sent("method", optText(b.method)),
+        ...sent("access", optText(b.access)),
+        ...sent("auth", optText(b.auth)),
+        ...sent("confirm", optBool(b.confirm)),
+        ...(b.input_schema === undefined ? {} : { inputSchema: b.input_schema }),
+        ...sent("timeoutMs", optNumber(b.timeout_ms)),
+        ...sent("idempotent", optBool(b.idempotent)),
+        ...sent("enabled", optBool(b.enabled)),
+      }),
+    );
+    return envelope(request, { skill: toPublicSkill(updated.skill), advice: updated.advice });
+  });
+  app.post(`${PREFIX}/company/skills/:id/rotate-secret`, async (request) => {
+    const rotated = unwrap(await rotateSkillSecret(deps, await actorOf(request), idParam(request)));
+    return envelope(request, { skill: toPublicSkill(rotated.skill), secret: rotated.secret });
+  });
+  app.post(`${PREFIX}/company/skills/:id/test`, async (request) =>
+    envelope(
+      request,
+      unwrap(
+        await testSkill(
+          deps,
+          await actorOf(request),
+          idParam(request),
+          bodyOf(request).arguments ?? {},
+        ),
+      ),
+    ),
+  );
+  app.delete(`${PREFIX}/company/skills/:id`, async (request) => {
+    unwrap(await deleteSkill(deps, await actorOf(request), idParam(request)));
+    return envelope(request, { deleted: true });
+  });
 
   /* platform API keys */
   app.get(`${PREFIX}/keys`, async (request) => {

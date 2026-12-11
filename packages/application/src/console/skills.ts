@@ -10,21 +10,17 @@ import {
 } from "@chatbot/domain";
 import type {
   SkillInvocationResult,
-  SkillInvoker,
   SkillRecord,
-  SkillRegistry,
-  SigningSecretGenerator,
+  SkillAccess,
+  SkillAuth,
+  SkillKind,
+  SkillMethod,
 } from "@chatbot/ports";
 
 import { invalid, notFound, ownCompany } from "./guards";
 import type { Actor, ConsoleDeps, Outcome } from "./types";
 
-/** What the skills use cases need besides the console's own dependencies. */
-export interface SkillDeps {
-  readonly registry: SkillRegistry;
-  readonly secretGenerator: SigningSecretGenerator;
-  readonly invoker: SkillInvoker;
-}
+export type { SkillDeps } from "./types";
 
 const MAX_SKILLS = 50;
 const MAX_DESCRIPTION = 2_000;
@@ -39,6 +35,14 @@ export interface SkillInput {
   readonly slug: string;
   readonly description: string;
   readonly url: string;
+  /** `webhook` (the default) or `http`, a plain call to an API the company already has. */
+  readonly kind?: string;
+  readonly method?: string;
+  readonly access?: string;
+  /** `none` (the default) or `user_token`: the call also carries the talking person's credential. */
+  readonly auth?: string;
+  /** Each call waits for the person's confirmation. Defaults to on for a write. */
+  readonly confirm?: boolean;
   readonly inputSchema: unknown;
   readonly timeoutMs?: number;
   readonly idempotent?: boolean;
@@ -47,6 +51,11 @@ export interface SkillInput {
 export interface SkillChanges {
   readonly description?: string;
   readonly url?: string;
+  readonly method?: string;
+  readonly access?: string;
+  readonly auth?: string;
+  /** Each call waits for the person's confirmation. */
+  readonly confirm?: boolean;
   readonly inputSchema?: unknown;
   readonly timeoutMs?: number;
   readonly idempotent?: boolean;
@@ -122,6 +131,107 @@ function schemaProblem(schema: unknown): JsonObject | undefined {
   return problems.length === 0 ? undefined : { fields: ["input_schema"], problems };
 }
 
+const KINDS: readonly string[] = ["webhook", "http"];
+const METHODS: readonly string[] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+const ACCESS: readonly string[] = ["read", "write"];
+const AUTHS: readonly string[] = ["none", "user_token"];
+const PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+const SCALARS = new Set(["string", "number", "integer", "boolean", "null"]);
+
+const typesOf = (property: unknown): string[] => {
+  const type = (property as { type?: unknown } | undefined)?.type;
+  if (typeof type === "string") return [type];
+  return Array.isArray(type) ? type.filter((t): t is string => typeof t === "string") : [];
+};
+
+/** Plain values and lists of them: the only things that fit in a query string. */
+function fitsInQuery(property: unknown): boolean {
+  const types = typesOf(property);
+  if (types.length === 0) return false;
+  return types.every((t) => {
+    if (SCALARS.has(t)) return true;
+    if (t !== "array") return false;
+    const items = (property as { items?: unknown }).items;
+    const inner = typesOf(items);
+    return inner.length > 0 && inner.every((i) => SCALARS.has(i));
+  });
+}
+
+/**
+ * Rules that tie the pieces of a call together, checked on the final values (so an update is
+ * checked as a whole): the kind, the method, `{name}` in the URL and what a query can carry.
+ */
+function callProblem(call: {
+  kind: string;
+  method: string;
+  access: string;
+  auth: string;
+  confirm: boolean;
+  url: string;
+  inputSchema: unknown;
+}) {
+  if (!KINDS.includes(call.kind)) return invalid("The kind must be webhook or http", "kind");
+  if (!METHODS.includes(call.method)) {
+    return invalid("The method must be GET, POST, PUT, PATCH or DELETE", "method");
+  }
+  if (!ACCESS.includes(call.access)) return invalid("The access must be read or write", "access");
+  if (!AUTHS.includes(call.auth)) return invalid("The auth must be none or user_token", "auth");
+  if (call.auth === "user_token" && call.kind !== "http") {
+    return invalid("Only an http skill can act with the person's credential", "auth");
+  }
+  if (mustConfirm(call.auth, call.access) && !call.confirm) {
+    return invalid(
+      "A write that acts with the person's credential must ask them to confirm first",
+      "confirm",
+    );
+  }
+  if (call.kind === "webhook") {
+    if (call.method !== "POST") return invalid("A webhook skill is always a POST", "method");
+    if (/[{}]/.test(call.url)) {
+      return invalid("A webhook URL cannot have {placeholders}", "url");
+    }
+    return undefined;
+  }
+  const schema = call.inputSchema as { properties?: Record<string, unknown>; required?: unknown };
+  const properties = schema.properties ?? {};
+  const required = Array.isArray(schema.required) ? schema.required : [];
+  const names = [...call.url.matchAll(PLACEHOLDER)].map((m) => m[1] ?? "");
+  if (/[{}]/.test(call.url.replace(PLACEHOLDER, ""))) {
+    return invalid("Each {placeholder} in the URL must be a plain name", "url");
+  }
+  for (const name of names) {
+    if (
+      !(name in properties) ||
+      !required.includes(name) ||
+      typesOf(properties[name]).includes("null")
+    ) {
+      return invalid(`{${name}} must be an argument the assistant always gives`, "url");
+    }
+  }
+  if (call.method === "GET" || call.method === "DELETE") {
+    const problems = Object.entries(properties)
+      .filter(([name]) => !names.includes(name))
+      .filter(([, property]) => !fitsInQuery(property))
+      .map(([name]) => `"${name}" cannot be sent in a query: use plain values or lists of them`);
+    if (problems.length > 0) {
+      return domainError("VALIDATION_FAILED", "The input schema is not valid", "tenant", {
+        fields: ["input_schema"],
+        problems,
+      });
+    }
+  }
+  return undefined;
+}
+
+/** What the company should know about a skill that was accepted. Never an error. */
+const adviceFor = (skill: SkillRecord): readonly string[] => descriptionAdvice(skill.description);
+
+/** A write made with the person's own credential can never skip their confirmation. */
+const mustConfirm = (auth: string, access: string): boolean =>
+  auth === "user_token" && access === "write";
+
+const defaultAccess = (method: string): SkillAccess => (method === "GET" ? "read" : "write");
+
 function checkFields(input: {
   description?: string;
   url?: string;
@@ -189,6 +299,22 @@ export async function createSkill(
     ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
   });
   if (problem !== undefined) return err(problem);
+  const kind = input.kind ?? "webhook";
+  const method = input.method ?? "POST";
+  const access = input.access ?? defaultAccess(method);
+  const auth = input.auth ?? "none";
+  // A write asks the person first unless the company says otherwise (never with their credential).
+  const confirm = input.confirm ?? access === "write";
+  const shape = callProblem({
+    kind,
+    method,
+    access,
+    auth,
+    confirm,
+    url: input.url.trim(),
+    inputSchema: input.inputSchema,
+  });
+  if (shape !== undefined) return err(shape);
   const { registry, secretGenerator } = ctx.value.skills;
   if ((await registry.list(ctx.value.company.id)).length >= MAX_SKILLS) {
     return err(invalid(`A company can have at most ${String(MAX_SKILLS)} skills`, "slug"));
@@ -203,6 +329,11 @@ export async function createSkill(
     slug,
     description: input.description.trim(),
     url: input.url.trim(),
+    kind: kind as SkillKind,
+    method: method as SkillMethod,
+    access: access as SkillAccess,
+    auth: auth as SkillAuth,
+    confirm,
     inputSchema: input.inputSchema as JsonObject,
     timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT,
     idempotent: input.idempotent ?? false,
@@ -216,7 +347,7 @@ export async function createSkill(
     return err(domainError("CONFLICT", "Ya tienes una skill con ese nombre", "tenant"));
   }
   await note(deps, `${ctx.value.company.name} registró la skill ${slug}`);
-  return ok({ skill, secret, advice: descriptionAdvice(skill.description) });
+  return ok({ skill, secret, advice: adviceFor(skill) });
 }
 
 export async function updateSkill(
@@ -244,10 +375,29 @@ export async function updateSkill(
     changes.inputSchema === undefined ? current.inputSchema : (changes.inputSchema as JsonObject);
   const timeoutMs = changes.timeoutMs ?? current.timeoutMs;
   const idempotent = changes.idempotent ?? current.idempotent;
+  const method = changes.method ?? current.method;
+  const access = changes.access ?? current.access;
+  const auth = changes.auth ?? current.auth;
+  // Turning a skill into a write with the person's credential keeps the confirmation on.
+  const confirm = changes.confirm ?? (mustConfirm(auth, access) ? true : current.confirm);
+  const shape = callProblem({
+    kind: current.kind,
+    method,
+    access,
+    auth,
+    confirm,
+    url,
+    inputSchema,
+  });
+  if (shape !== undefined) return err(shape);
   // What the assistant sees or calls changed: a new version. Switching it on or off does not.
   const behaviourChanged =
     description !== current.description ||
     url !== current.url ||
+    method !== current.method ||
+    access !== current.access ||
+    auth !== current.auth ||
+    confirm !== current.confirm ||
     JSON.stringify(inputSchema) !== JSON.stringify(current.inputSchema) ||
     timeoutMs !== current.timeoutMs ||
     idempotent !== current.idempotent;
@@ -258,13 +408,17 @@ export async function updateSkill(
     inputSchema,
     timeoutMs,
     idempotent,
+    method: method as SkillMethod,
+    access: access as SkillAccess,
+    auth: auth as SkillAuth,
+    confirm,
     enabled: changes.enabled ?? current.enabled,
     version: behaviourChanged ? current.version + 1 : current.version,
     updatedAt: deps.clock.now(),
   };
   await registry.update(next);
   await note(deps, `${ctx.value.company.name} actualizó la skill ${current.slug}`);
-  return ok({ skill: next, advice: descriptionAdvice(description) });
+  return ok({ skill: next, advice: adviceFor(next) });
 }
 
 /** A new signing secret. The old one stops working at once (no overlap window yet). */
@@ -347,6 +501,8 @@ export async function testSkill(
   }
   const result: SkillInvocationResult = await invoker.invoke({
     url: skill.url,
+    kind: skill.kind,
+    method: skill.method,
     timeoutMs: skill.timeoutMs,
     idempotent: false, // a test is never retried
     secret,

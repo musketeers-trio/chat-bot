@@ -21,8 +21,9 @@ export class InMemoryRunQueue implements RunQueue, RunJobConsumer {
   }
 
   enqueue(job: RunJob): Promise<void> {
-    if (!this.entries.has(job.runId)) {
-      this.entries.set(job.runId, { job, state: "waiting", attempts: 0 });
+    const id = job.resumeKey === undefined ? job.runId : `${job.runId}_resume_${job.resumeKey}`;
+    if (!this.entries.has(id)) {
+      this.entries.set(id, { job, state: "waiting", attempts: 0 });
       this.schedule();
     }
     return Promise.resolve();

@@ -1,5 +1,12 @@
 import type { JsonObject } from "@chatbot/domain";
-import type { SkillRecord, SkillRegistry } from "@chatbot/ports";
+import type {
+  SkillAccess,
+  SkillAuth,
+  SkillKind,
+  SkillMethod,
+  SkillRecord,
+  SkillRegistry,
+} from "@chatbot/ports";
 
 import type { SqlPool } from "./sql";
 
@@ -13,6 +20,11 @@ interface Row {
   slug: string;
   description: string;
   url: string;
+  kind: SkillKind;
+  method: SkillMethod;
+  access: SkillAccess;
+  auth: SkillAuth;
+  confirm: boolean;
   input_schema: JsonObject;
   timeout_ms: number;
   idempotent: boolean;
@@ -23,8 +35,8 @@ interface Row {
   updated_ms: string;
 }
 
-const COLUMNS = `id, company_id, slug, description, url, input_schema, timeout_ms, idempotent, enabled,
-  version, signing_secret, ${MS("created_at")} AS created_ms, ${MS("updated_at")} AS updated_ms`;
+const COLUMNS = `id, company_id, slug, description, url, kind, method, access, auth, confirm, input_schema, timeout_ms,
+  idempotent, enabled, version, signing_secret, ${MS("created_at")} AS created_ms, ${MS("updated_at")} AS updated_ms`;
 
 const toSkill = (r: Row): SkillRecord => ({
   id: r.id,
@@ -32,6 +44,11 @@ const toSkill = (r: Row): SkillRecord => ({
   slug: r.slug,
   description: r.description,
   url: r.url,
+  kind: r.kind,
+  method: r.method,
+  access: r.access,
+  auth: r.auth,
+  confirm: r.confirm,
   inputSchema: r.input_schema,
   timeoutMs: r.timeout_ms,
   idempotent: r.idempotent,
@@ -81,15 +98,22 @@ export class PostgresSkillRegistry implements SkillRegistry {
   async insert(s: SkillRecord): Promise<"created" | "slug_taken"> {
     try {
       await this.pool.query(
-        `INSERT INTO skills (id, company_id, slug, description, url, input_schema, timeout_ms, idempotent,
-                             enabled, version, signing_secret, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, ${TS("$12")}, ${TS("$13")})`,
+        `INSERT INTO skills (id, company_id, slug, description, url, kind, method, access, auth,
+                             confirm, input_schema, timeout_ms, idempotent, enabled, version,
+                             signing_secret, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+                 ${TS("$17")}, ${TS("$18")})`,
         [
           s.id,
           s.companyId,
           s.slug,
           s.description,
           s.url,
+          s.kind,
+          s.method,
+          s.access,
+          s.auth,
+          s.confirm,
           JSON.stringify(s.inputSchema),
           s.timeoutMs,
           s.idempotent,
@@ -115,14 +139,21 @@ export class PostgresSkillRegistry implements SkillRegistry {
 
   async update(s: SkillRecord): Promise<void> {
     await this.pool.query(
-      `UPDATE skills SET description = $3, url = $4, input_schema = $5, timeout_ms = $6, idempotent = $7,
-                         enabled = $8, version = $9, signing_secret = $10, updated_at = ${TS("$11")}
+      `UPDATE skills SET description = $3, url = $4, kind = $5, method = $6, access = $7,
+                         auth = $8, confirm = $9, input_schema = $10, timeout_ms = $11,
+                         idempotent = $12, enabled = $13, version = $14, signing_secret = $15,
+                         updated_at = ${TS("$16")}
         WHERE company_id = $1 AND id = $2`,
       [
         s.companyId,
         s.id,
         s.description,
         s.url,
+        s.kind,
+        s.method,
+        s.access,
+        s.auth,
+        s.confirm,
         JSON.stringify(s.inputSchema),
         s.timeoutMs,
         s.idempotent,

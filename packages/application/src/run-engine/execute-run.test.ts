@@ -1,6 +1,14 @@
 import { FakeLlmProvider, scripts } from "@chatbot/adapters-llm/fake";
-import { asRunId, asTenantId, domainError } from "@chatbot/domain";
+import {
+  asCallId,
+  asRunId,
+  asTenantId,
+  canonicalJson,
+  domainError,
+  type RunId,
+} from "@chatbot/domain";
 import type { LlmProvider, LlmRequest, LlmStreamPart } from "@chatbot/ports";
+import { FakeDigest } from "@chatbot/ports/testing";
 import { describe, expect, it } from "vitest";
 
 import { createWorld, tool } from "../testing/world.testkit";
@@ -650,5 +658,147 @@ describe("executeRun: provider chosen per run", () => {
       "run.failed",
       "done",
     ]);
+  });
+});
+
+describe("executeRun: tools resolved per run", () => {
+  const spy = (id: string, inner: LlmProvider, seen: LlmRequest[]): LlmProvider => ({
+    id,
+    capabilities: (m) => inner.capabilities(m),
+    stream: (request): AsyncIterable<LlmStreamPart> => {
+      seen.push(request);
+      return inner.stream(request);
+    },
+  });
+
+  it("offers the resolved tools to the model next to the bot version's, and runs a call to one", async () => {
+    const seen: LlmRequest[] = [];
+    const w = createWorld({
+      script: scripts.toolThenRecover("create_service", { address: "x" }, "Done."),
+      tools: [tool("crm__lookup")],
+      skills: { create_service: () => Promise.resolve({ ok: true, data: { id: 1 } }) },
+      wrapLlm: (inner) => spy("platform", inner, seen),
+    });
+    const runId = await w.send(await w.conversation(), "tow please");
+    const deps = {
+      ...w.deps,
+      resolveTools: () => Promise.resolve([tool("create_service")]),
+    };
+    expect(await w.execute(runId, deps)).toEqual({ kind: "completed" });
+    expect(seen[0]?.tools.map((t) => t.name)).toEqual(["crm__lookup", "create_service"]);
+    const own = (await w.eventsOf(runId)).map((e) => e.type);
+    expect(own).toContain("tool_call.ready");
+    expect(own).not.toContain("tool.error");
+  });
+
+  it("keeps the bot version's own tool when a resolved one has the same name", async () => {
+    const seen: LlmRequest[] = [];
+    const w = createWorld({
+      script: scripts.plainAnswer("ok"),
+      tools: [tool("same", { description: "from the bot version" })],
+      wrapLlm: (inner) => spy("platform", inner, seen),
+    });
+    const runId = await w.send(await w.conversation(), "hi");
+    const deps = {
+      ...w.deps,
+      resolveTools: () => Promise.resolve([tool("same", { description: "from a skill" })]),
+    };
+    await w.execute(runId, deps);
+    expect(seen[0]?.tools).toHaveLength(1);
+    expect(seen[0]?.tools[0]?.description).toBe("from the bot version");
+  });
+});
+
+describe("executeRun: confirmation before a tool runs", () => {
+  const args = { amount: 5 };
+  const world = () =>
+    createWorld({
+      script: scripts.requiresApproval("pay__refund", args, "Refunded."),
+      tools: [tool("pay__refund", { requiresApproval: true })],
+      skills: { pay__refund: ok(1) },
+    });
+  type W = ReturnType<typeof world>;
+  const decide = (w: W, runId: RunId, status: "approved" | "rejected") =>
+    w.persistence.withTenant(w.tenantId, async (r) => {
+      await r.approvals.decide(runId, asCallId("call-1-1"), {
+        status,
+        decidedAt: w.clock.now(),
+        decidedBy: "user:ana",
+      });
+      await r.runs.transition(runId, "requires_action", "resume");
+    });
+  const approvalsOf = (w: W, runId: RunId) =>
+    w.persistence.withTenant(w.tenantId, (r) => r.approvals.listByRun(runId));
+
+  it("stores a pending approval bound to the exact arguments, and tells the client what to confirm", async () => {
+    const w = world();
+    const runId = await w.send(await w.conversation(), "refund me");
+    expect(await w.execute(runId)).toEqual({ kind: "requires_action" });
+    const [approval] = await approvalsOf(w, runId);
+    expect(approval).toMatchObject({ skill: "pay__refund", status: "pending", callId: "call-1-1" });
+    expect(approval?.inputHash).toBe(
+      new FakeDigest().sha256Hex(canonicalJson({ arguments: args, skill: "pay__refund" })),
+    );
+    expect((await w.eventsOf(runId)).at(-1)).toMatchObject({
+      type: "run.requires_action",
+      skill: "pay__refund",
+      arguments: args,
+      inputHash: approval?.inputHash,
+    });
+    expect(w.skills.invocations).toBe(0);
+  });
+
+  it("runs the tool once the approval is approved, telling the executor it was confirmed", async () => {
+    const w = world();
+    const conversation = await w.conversation();
+    const runId = await w.send(conversation, "refund me");
+    await w.execute(runId);
+    await decide(w, runId, "approved");
+    expect(await w.execute(runId)).toEqual({ kind: "completed" });
+    expect(w.skills.effects).toHaveLength(1);
+    expect(w.skills.effects[0]).toMatchObject({ skill: "pay__refund", approved: true });
+    const results = (await w.items(conversation)).filter((i) => i.type === "tool_result");
+    expect(results).toHaveLength(1);
+    expect((await w.eventsOf(runId)).at(-1)).toMatchObject({ type: "done", status: "completed" });
+  });
+
+  it("hands a rejection to the model as data and never runs the tool", async () => {
+    const w = world();
+    const conversation = await w.conversation();
+    const runId = await w.send(conversation, "refund me");
+    await w.execute(runId);
+    await decide(w, runId, "rejected");
+    expect(await w.execute(runId)).toEqual({ kind: "completed" });
+    expect(w.skills.invocations).toBe(0);
+    const result = (await w.items(conversation)).find((i) => i.type === "tool_result");
+    expect(result).toMatchObject({
+      outcome: { kind: "error", error: { code: "skill.error.rejected" } },
+    });
+  });
+
+  it("pauses again, without a second approval or event, when the job is delivered twice", async () => {
+    const w = world();
+    const runId = await w.send(await w.conversation(), "refund me");
+    await w.execute(runId);
+    const before = await w.eventsOf(runId);
+    // The worker died after storing the approval but before the run was marked as paused.
+    await w.persistence.withTenant(w.tenantId, (r) =>
+      r.runs.transition(runId, "requires_action", "resume"),
+    );
+    expect(await w.execute(runId)).toEqual({ kind: "requires_action" });
+    expect(await approvalsOf(w, runId)).toHaveLength(1);
+    expect(await w.eventsOf(runId)).toEqual(before);
+  });
+
+  it("asks for no approval for a tool that does not need one", async () => {
+    const w = createWorld({
+      script: scripts.requiresApproval("pay__refund", args, "Refunded."),
+      tools: [tool("pay__refund")],
+      skills: { pay__refund: ok(1) },
+    });
+    const runId = await w.send(await w.conversation(), "refund me");
+    expect(await w.execute(runId)).toEqual({ kind: "completed" });
+    expect(await approvalsOf(w, runId)).toEqual([]);
+    expect(w.skills.effects[0]?.approved).toBeUndefined();
   });
 });

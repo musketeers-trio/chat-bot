@@ -17,6 +17,7 @@ import {
 import type { LlmProvider, LlmRequest, LlmStreamPart } from "@chatbot/ports";
 import {
   FakeClock,
+  FakeDigest,
   FakeSkillExecutor,
   InMemoryEventBus,
   InMemoryPersistence,
@@ -107,6 +108,7 @@ export function createWorld(options: WorldOptions) {
       persistence,
       llm,
       skills,
+      digest: new FakeDigest(),
       events,
       configurations,
       clock,

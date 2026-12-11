@@ -40,6 +40,10 @@ export type RunEventPayload =
       readonly stepIndex: number;
       readonly callId: CallId;
       readonly skill: string;
+      /** Exactly what the person is asked to confirm. */
+      readonly arguments: JsonObject;
+      /** To echo back when deciding: it binds the decision to these arguments. */
+      readonly inputHash: string;
     }
   | { readonly type: "usage"; readonly usage: Usage }
   | { readonly type: "error"; readonly error: DomainError }

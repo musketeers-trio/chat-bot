@@ -1,5 +1,11 @@
 import type { Item, Run, RunEvent } from "@chatbot/domain";
-import type { ApiKeyRecord, CompanyRecord, LogRecord, UserRecord } from "@chatbot/ports";
+import type {
+  ApiKeyRecord,
+  CompanyRecord,
+  LogRecord,
+  SkillRecord,
+  UserRecord,
+} from "@chatbot/ports";
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 
@@ -151,3 +157,23 @@ export const toPublicKey = (k: ApiKeyRecord) => ({
 });
 
 export const toPublicLog = (l: LogRecord) => ({ id: l.id, at: iso(l.at), text: l.text });
+
+/** Never carries the signing secret, not even sealed. */
+export const toPublicSkill = (k: SkillRecord) => ({
+  id: k.id,
+  slug: k.slug,
+  description: k.description,
+  url: k.url,
+  kind: k.kind,
+  method: k.method,
+  access: k.access,
+  auth: k.auth,
+  confirm: k.confirm,
+  input_schema: k.inputSchema,
+  timeout_ms: k.timeoutMs,
+  idempotent: k.idempotent,
+  enabled: k.enabled,
+  version: k.version,
+  created_at: iso(k.createdAt),
+  updated_at: iso(k.updatedAt),
+});

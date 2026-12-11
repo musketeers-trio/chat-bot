@@ -4,10 +4,17 @@ import {
   createByokResolver,
   scripts,
 } from "@chatbot/adapters-llm";
+import { NodeDigest } from "@chatbot/adapters-crypto";
 import { createNoopTracer, createOtelMeter } from "@chatbot/adapters-observability";
-import { MemoryEventBus } from "@chatbot/adapters-persistence";
+import { MemoryEventBus, createCompanyOfRun } from "@chatbot/adapters-persistence";
 import { MemoryRunQueue } from "@chatbot/adapters-queue";
-import { processRunJob, type ConsoleDeps, type RunEngineDeps } from "@chatbot/application";
+import {
+  createRunToolsResolver,
+  createSkillExecutor,
+  processRunJob,
+  type ConsoleDeps,
+  type RunEngineDeps,
+} from "@chatbot/application";
 import { DEFAULT_RUN_LIMITS, type RunConfiguration } from "@chatbot/domain";
 import type {
   Clock,
@@ -23,7 +30,7 @@ import type { FastifyInstance } from "fastify";
 import { buildApp, type ApiConfig } from "../app";
 import type { ApiRuntimeConfig } from "../config";
 
-/** MVP has no skills: any call the model attempts is a tool error, handed back as data. */
+/** Without accounts and a secrets key there are no skills: a call is a tool error, handed back as data. */
 const noSkills: SkillExecutor = {
   execute: () =>
     Promise.resolve({
@@ -68,21 +75,41 @@ export function createStandalone(deps: StandaloneDeps): StandaloneRuntime {
         tools: [],
       }),
   };
+  // With accounts, each run uses its company's own provider key and its own skills.
+  const companyOf =
+    deps.console === undefined
+      ? undefined
+      : createCompanyOfRun({ persistence: deps.persistence, store: deps.console.store });
+  const skillDeps = deps.console?.skills;
+  const secrets = deps.console?.secrets;
   const engine: RunEngineDeps = {
     persistence: deps.persistence,
     llm: deps.llm,
-    // With accounts, each run uses its company's own provider key (see createByokResolver).
-    ...(deps.console === undefined
+    ...(deps.console === undefined || companyOf === undefined
       ? {}
       : {
           resolveLlm: createByokResolver({
-            persistence: deps.persistence,
             store: deps.console.store,
-            ...(deps.console.secrets === undefined ? {} : { secrets: deps.console.secrets }),
+            companyOf,
+            ...(secrets === undefined ? {} : { secrets }),
             platform: deps.llm,
           }),
         }),
-    skills: noSkills,
+    ...(companyOf === undefined || skillDeps === undefined || secrets === undefined
+      ? {}
+      : { resolveTools: createRunToolsResolver({ companyOf, registry: skillDeps.registry }) }),
+    skills:
+      companyOf === undefined || skillDeps === undefined || secrets === undefined
+        ? noSkills
+        : createSkillExecutor({
+            persistence: deps.persistence,
+            companyOf,
+            registry: skillDeps.registry,
+            secrets,
+            invoker: skillDeps.invoker,
+            clock: deps.clock,
+          }),
+    digest: new NodeDigest(),
     events,
     configurations,
     clock: deps.clock,

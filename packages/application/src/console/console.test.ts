@@ -877,3 +877,259 @@ describe("skills", () => {
     });
   });
 });
+
+describe("http skills", () => {
+  const schema = {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      id: { type: "string" },
+      address: { type: "string" },
+      notes: { type: ["string", "null"] },
+    },
+    required: ["id", "address", "notes"],
+  };
+  const http = {
+    slug: "update_service",
+    description:
+      "Updates a service. Use it when the person changes the address of a request they already made. Do not use it to create one.",
+    url: "https://api.example.com/v1/services/{id}",
+    kind: "http" as const,
+    method: "PUT" as const,
+    inputSchema: schema,
+  };
+
+  async function approved() {
+    const w = await world();
+    await approveCompany(w.deps, w.root, w.acme);
+    return w;
+  }
+
+  it("registers an http skill with its method, and a webhook one keeps POST and write as before", async () => {
+    const w = await approved();
+    const r = await createSkill(w.deps, w.ana, http);
+    expect(r.ok && r.value.skill).toMatchObject({ kind: "http", method: "PUT", access: "write" });
+    const hook = await createSkill(w.deps, w.ana, {
+      slug: "legacy_hook",
+      description:
+        "Creates a service through the signed webhook. Use it when the person asks for a tow. Do not use it to look things up.",
+      url: "https://sos.example.com/hooks/crear",
+      inputSchema: schema,
+    });
+    expect(hook.ok && hook.value.skill).toMatchObject({
+      kind: "webhook",
+      method: "POST",
+      access: "write",
+    });
+  });
+
+  it("defaults access to read for GET and write for the other methods, and lets the company say otherwise", async () => {
+    const w = await approved();
+    const get = await createSkill(w.deps, w.ana, {
+      ...http,
+      slug: "find_property",
+      url: "https://api.example.com/v1/properties",
+      method: "GET",
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: { code: { type: "string" } },
+        required: ["code"],
+      },
+    });
+    expect(get.ok && get.value.skill.access).toBe("read");
+    const search = await createSkill(w.deps, w.ana, {
+      ...http,
+      slug: "search_things",
+      method: "POST",
+      url: "https://api.example.com/v1/search",
+      access: "read",
+      inputSchema: { type: "object", additionalProperties: false, properties: {}, required: [] },
+    });
+    expect(search.ok && search.value.skill).toMatchObject({ method: "POST", access: "read" });
+  });
+
+  it("refuses what can never work, and names the field", async () => {
+    const w = await approved();
+    const cases: [Record<string, unknown>, string][] = [
+      [{ kind: "webhook", method: "GET" }, "method"],
+      [{ kind: "webhook", method: "POST", url: "https://sos.example.com/{id}" }, "url"],
+      [{ kind: "other" }, "kind"],
+      [{ method: "TRACE" }, "method"],
+      [{ access: "both" }, "access"],
+      // {name} must be an argument the model always gives.
+      [{ url: "https://api.example.com/v1/{missing}" }, "url"],
+      [{ url: "https://api.example.com/v1/{notes}" }, "url"],
+      // GET and DELETE send the rest as a query: only plain values fit.
+      [
+        {
+          method: "GET",
+          inputSchema: {
+            type: "object",
+            additionalProperties: false,
+            properties: { id: { type: "string" }, filter: { type: "object" } },
+            required: ["id", "filter"],
+          },
+        },
+        "input_schema",
+      ],
+    ];
+    for (const [patch, field] of cases) {
+      const r = await createSkill(w.deps, w.ana, { ...http, ...patch });
+      expect([JSON.stringify(patch), !r.ok && r.error.code, !r.ok && r.error.details]).toEqual([
+        JSON.stringify(patch),
+        "VALIDATION_FAILED",
+        expect.objectContaining({ fields: [field] }),
+      ]);
+    }
+    expect(await w.deps.skills?.registry.list(w.acme)).toEqual([]);
+  });
+
+  it("makes a new version when the method or access change, and not when only enabled does", async () => {
+    const w = await approved();
+    const created = await createSkill(w.deps, w.ana, http);
+    if (!created.ok) throw new Error("setup");
+    const id = created.value.skill.id;
+    const off = await updateSkill(w.deps, w.ana, id, { enabled: false });
+    expect(off.ok && off.value.skill.version).toBe(1);
+    const patched = await updateSkill(w.deps, w.ana, id, { method: "PATCH" });
+    expect(patched.ok && patched.value.skill).toMatchObject({ method: "PATCH", version: 2 });
+    const read = await updateSkill(w.deps, w.ana, id, { access: "read" });
+    expect(read.ok && read.value.skill).toMatchObject({ access: "read", version: 3 });
+    const bad = await updateSkill(w.deps, w.ana, id, { url: "https://api.example.com/{nope}" });
+    expect(!bad.ok && bad.error.code).toBe("VALIDATION_FAILED");
+  });
+
+  it("tests an http skill through the invoker with its kind and method", async () => {
+    const w = await approved();
+    const created = await createSkill(w.deps, w.ana, http);
+    if (!created.ok) throw new Error("setup");
+    await testSkill(w.deps, w.ana, created.value.skill.id, { id: "9", address: "x", notes: null });
+    expect(invocations[0]).toMatchObject({
+      kind: "http",
+      method: "PUT",
+      url: "https://api.example.com/v1/services/{id}",
+      mode: "test",
+    });
+  });
+
+  it("lets an http skill act with the person's credential, and refuses it anywhere else", async () => {
+    const w = await approved();
+    const ok = await createSkill(w.deps, w.ana, {
+      ...http,
+      slug: "find_service",
+      method: "GET",
+      url: "https://api.example.com/v1/services",
+      auth: "user_token",
+      inputSchema: { type: "object", additionalProperties: false, properties: {}, required: [] },
+    });
+    expect(ok.ok && ok.value.skill.auth).toBe("user_token");
+    const plain = await createSkill(w.deps, w.ana, { ...http, slug: "plain_one" });
+    expect(plain.ok && plain.value.skill.auth).toBe("none");
+    for (const [patch, field] of [
+      [
+        { kind: "webhook", method: "POST", url: "https://sos.example.com/h", auth: "user_token" },
+        "auth",
+      ],
+      [{ auth: "bearer" }, "auth"],
+    ] as const) {
+      const r = await createSkill(w.deps, w.ana, { ...http, slug: "bad_one", ...patch });
+      expect([JSON.stringify(patch), !r.ok && r.error.details]).toEqual([
+        JSON.stringify(patch),
+        expect.objectContaining({ fields: [field] }),
+      ]);
+    }
+  });
+
+  it("asks for confirmation by default on a write, and not on a read", async () => {
+    const w = await approved();
+    const write = await createSkill(w.deps, w.ana, http);
+    expect(write.ok && write.value.skill.confirm).toBe(true);
+    const read = await createSkill(w.deps, w.ana, {
+      ...http,
+      slug: "find_service",
+      method: "GET",
+      url: "https://api.example.com/v1/services",
+      inputSchema: { type: "object", additionalProperties: false, properties: {}, required: [] },
+    });
+    expect(read.ok && read.value.skill.confirm).toBe(false);
+  });
+
+  it("lets a signed write skip the confirmation, but never a write with the person's credential", async () => {
+    const w = await approved();
+    const signed = await createSkill(w.deps, w.ana, {
+      ...http,
+      slug: "signed_one",
+      confirm: false,
+    });
+    expect(signed.ok && signed.value.skill.confirm).toBe(false);
+    const asPerson = await createSkill(w.deps, w.ana, {
+      ...http,
+      slug: "as_person",
+      auth: "user_token",
+      confirm: false,
+    });
+    expect(!asPerson.ok && asPerson.error.details).toMatchObject({ fields: ["confirm"] });
+    const reader = await createSkill(w.deps, w.ana, {
+      ...http,
+      slug: "reads_as_person",
+      method: "GET",
+      url: "https://api.example.com/v1/services",
+      auth: "user_token",
+      confirm: false,
+      inputSchema: { type: "object", additionalProperties: false, properties: {}, required: [] },
+    });
+    expect(reader.ok && reader.value.skill.confirm).toBe(false);
+  });
+
+  it("keeps the confirmation on when an update turns a skill into a write with the person's credential", async () => {
+    const w = await approved();
+    const reader = await createSkill(w.deps, w.ana, {
+      ...http,
+      slug: "reads_as_person",
+      method: "GET",
+      url: "https://api.example.com/v1/services",
+      auth: "user_token",
+      inputSchema: { type: "object", additionalProperties: false, properties: {}, required: [] },
+    });
+    if (!reader.ok) throw new Error("setup");
+    const id = reader.value.skill.id;
+    expect(reader.value.skill.confirm).toBe(false);
+    const turned = await updateSkill(w.deps, w.ana, id, { method: "POST", access: "write" });
+    expect(turned.ok && turned.value.skill).toMatchObject({
+      access: "write",
+      confirm: true,
+      version: 2,
+    });
+    const off = await updateSkill(w.deps, w.ana, id, { confirm: false });
+    expect(!off.ok && off.error.details).toMatchObject({ fields: ["confirm"] });
+  });
+
+  it("makes a new version when the confirmation is switched", async () => {
+    const w = await approved();
+    const created = await createSkill(w.deps, w.ana, { ...http, slug: "signed_one" });
+    if (!created.ok) throw new Error("setup");
+    const off = await updateSkill(w.deps, w.ana, created.value.skill.id, { confirm: false });
+    expect(off.ok && off.value.skill).toMatchObject({ confirm: false, version: 2 });
+  });
+
+  it("makes a new version when the credential setting changes, and keeps a webhook from taking it", async () => {
+    const w = await approved();
+    const created = await createSkill(w.deps, w.ana, http);
+    if (!created.ok) throw new Error("setup");
+    const changed = await updateSkill(w.deps, w.ana, created.value.skill.id, {
+      auth: "user_token",
+    });
+    expect(changed.ok && changed.value.skill).toMatchObject({ auth: "user_token", version: 2 });
+    const hook = await createSkill(w.deps, w.ana, {
+      slug: "legacy_hook",
+      description:
+        "Creates a service through the signed webhook. Use it when the person asks for a tow. Do not use it to look things up.",
+      url: "https://sos.example.com/hooks/crear",
+      inputSchema: schema,
+    });
+    if (!hook.ok) throw new Error("setup");
+    const bad = await updateSkill(w.deps, w.ana, hook.value.skill.id, { auth: "user_token" });
+    expect(!bad.ok && bad.error.details).toMatchObject({ fields: ["auth"] });
+  });
+});
