@@ -256,6 +256,31 @@ describe("executeRun: tools", () => {
 });
 
 describe("executeRun: provider failure and limits", () => {
+  it("keeps what the provider said (details) on the failed run, so the company can read it", async () => {
+    const w = createWorld({
+      script: scripts.providerError({
+        code: "LLM_NOT_CONFIGURED",
+        message: "The provider does not offer the model to this key",
+        fault: "tenant",
+        details: {
+          provider: "google",
+          provider_status: 404,
+          provider_message: "no longer available",
+        },
+      }),
+    });
+    const runId = await w.send(await w.conversation(), "hi");
+    await w.execute(runId);
+    expect((await w.run(runId))?.error).toMatchObject({
+      code: "LLM_NOT_CONFIGURED",
+      details: {
+        provider: "google",
+        provider_status: 404,
+        provider_message: "no longer available",
+      },
+    });
+  });
+
   it("fails with the provider's tenant-fault code and emits error, run.failed, done", async () => {
     const w = createWorld({
       script: scripts.providerError({

@@ -127,13 +127,14 @@ Also reserved: `run.requires_action`. Always ignore event names you do not know.
 
 Your company uses its own model-provider key. Connect it from your systems with your API key; the key is stored **encrypted** and is never returned: only the provider, the model and the last four characters come back.
 
-| Route                     | Body                                   | Answer                                                                                            |
-| ------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `GET /models`             | none                                   | The providers and their models. `?provider=google` returns only that provider (`422` if unknown). |
-| `GET /company/byok`       | none                                   | `{ provider, model, last4, updated_at }`, or `null` when nothing is connected.                    |
-| `PUT /company/byok`       | `{ provider, model, secret }`          | The company, whose `byok` is the summary above. Replaces any key already connected.               |
-| `POST /company/byok/test` | none, or `{ provider, model, secret }` | A test report (below).                                                                            |
-| `DELETE /company/byok`    | none                                   | The company with `byok: null`. The stored key is deleted.                                         |
+| Route                       | Body                                   | Answer                                                                                            |
+| --------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `GET /models`               | none                                   | The providers and their models. `?provider=google` returns only that provider (`422` if unknown). |
+| `GET /company/byok`         | none                                   | `{ provider, model, last4, updated_at }`, or `null` when nothing is connected.                    |
+| `PUT /company/byok`         | `{ provider, model, secret }`          | The company, whose `byok` is the summary above. Replaces any key already connected.               |
+| `POST /company/byok/test`   | none, or `{ provider, model, secret }` | A test report (below).                                                                            |
+| `POST /company/byok/models` | `{ provider, secret? }`                | Which of the provider's models this key can really use (below).                                   |
+| `DELETE /company/byok`      | none                                   | The company with `byok: null`. The stored key is deleted.                                         |
 
 `GET /models` reads the catalog from the platform's database, so a provider or model can be added without a deploy. Each entry is a provider with its own models, in display order. To fill a model list after the person picks a provider, filter by it:
 
@@ -144,7 +145,12 @@ Your company uses its own model-provider key. Connect it from your systems with 
       "provider": "google",
       "label": "Google",
       "supported": true,
-      "models": [{ "id": "gemini-2.5-flash" }, { "id": "gemini-2.5-pro" }]
+      "models": [
+        { "id": "gemini-2.5-flash" },
+        { "id": "gemini-3.5-flash" },
+        { "id": "gemini-3.8-flash" },
+        { "id": "gemini-3.1-pro-preview" }
+      ]
     }
   ]
 }
@@ -165,16 +171,54 @@ It answers `200` with a report, whether the test passed or not (the answer is th
 
 ```json
 { "data": { "ok": true, "provider": "google", "model": "gemini-2.5-flash", "duration_ms": 1248 } }
-{ "data": { "ok": false, "provider": "google", "model": "gemini-2.5-flash", "duration_ms": 94,
-            "error": { "code": "LLM_KEY_INVALID", "message": "The model provider rejected the API key" } } }
+{ "data": { "ok": false, "provider": "google", "model": "gemini-2.5-pro", "duration_ms": 391,
+            "error": { "code": "LLM_NOT_CONFIGURED",
+                       "message": "The provider does not offer the model \"gemini-2.5-pro\" to this key. Choose another model.",
+                       "details": { "provider": "google", "provider_status": 404, "provider_code": "NOT_FOUND",
+                                    "provider_message": "This model models/gemini-2.5-pro is no longer available to new users. ..." } } } }
 ```
 
-| `error.code`               | Meaning                                                                      |
-| -------------------------- | ---------------------------------------------------------------------------- |
-| `LLM_KEY_INVALID`          | The provider rejected the key.                                               |
-| `LLM_QUOTA_EXCEEDED`       | The key's quota or rate limit was reached.                                   |
-| `LLM_PROVIDER_UNAVAILABLE` | The provider could not be reached, or failed (for example an unknown model). |
-| `LLM_NOT_CONFIGURED`       | The provider has no adapter yet, so it was not called.                       |
+`error.details` carries **what the provider itself answered**, so you can see the real reason: `provider`, `provider_status` (HTTP status), and when the provider sent them `provider_code` and `provider_message` (cut to 300 characters, with anything that looks like a key removed). The same `details` appear in the `error` of a failed run (`GET /runs/{id}` and the `error` event). Our own `message` is a fixed sentence; read `details` for the provider's words.
+
+| `error.code`               | Meaning                                                                                                                                                                     |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LLM_KEY_INVALID`          | The provider rejected the key.                                                                                                                                              |
+| `LLM_QUOTA_EXCEEDED`       | The key's quota or rate limit was reached.                                                                                                                                  |
+| `LLM_PROVIDER_UNAVAILABLE` | The provider could not be reached, or failed (5xx).                                                                                                                         |
+| `LLM_NOT_CONFIGURED`       | The provider has no adapter yet (not called), **or** it answered 404: this key cannot use that model (retired, or closed to new accounts). Pick another from `GET /models`. |
+
+### Which models can this key use?
+
+A provider can **list** a model and still refuse it for your key (a retired model, or a project opened after the model was closed to new accounts). So the list from `GET /models` is a guide, not a promise. To know what works before you save anything, ask:
+
+`POST /company/byok/models` with `{ "provider": "google", "secret": "<your provider key>" }` (without `secret` it uses the key you saved, for the provider it was saved for). Each model of that provider in the catalog is tried with one small real request, a few at a time, and you get one answer per model, in catalog order:
+
+```json
+{
+  "data": {
+    "provider": "google",
+    "models": [
+      {
+        "id": "gemini-2.5-flash",
+        "available": false,
+        "error": {
+          "code": "LLM_NOT_CONFIGURED",
+          "message": "The provider does not offer the model \"gemini-2.5-flash\" to this key. Choose another model.",
+          "details": {
+            "provider": "google",
+            "provider_status": 404,
+            "provider_message": "This model ... is no longer available to new users. ..."
+          }
+        }
+      },
+      { "id": "gemini-3.5-flash", "available": true },
+      { "id": "gemini-3.8-flash", "available": true }
+    ]
+  }
+}
+```
+
+Offer your users only the models with `"available": true`, then save with `PUT /company/byok`. The key is not saved or echoed. Errors are as in the test above (`422` for an unknown provider, a missing or invalid key, or no stored key for that provider). It costs a few tiny requests on your provider quota. A model can fail for a passing reason (`LLM_QUOTA_EXCEEDED`, `LLM_PROVIDER_UNAVAILABLE`): read its `error.code` before ruling it out.
 
 `422` means there is nothing to test: no provider connected and no body, an unknown provider, or a missing model or key (`details.fields` says which). The key is never echoed. The test uses a little of your provider quota, as one short message would.
 
