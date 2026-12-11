@@ -83,7 +83,11 @@ export async function decideApproval(
         decidedBy: command.decidedBy,
       });
       if (decided === undefined) return err(alreadyDecided());
-      const moved = await r.runs.transition(command.runId, "requires_action", "resume");
+      // The time limit counts the run's own work, not the person's thinking time: it starts over
+      // from the moment the run resumes.
+      const moved = await r.runs.transition(command.runId, "requires_action", "resume", {
+        startedAt: deps.clock.now(),
+      });
       if (!moved.ok) throw new Undo(moved.error);
       // A resume has its own job key: the run's first job is remembered and would hide this one.
       await deps.queue.enqueue({

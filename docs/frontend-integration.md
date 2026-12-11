@@ -1,6 +1,6 @@
 # Frontend integration guide (MVP)
 
-> Looking for how a _company_ gets started (sign-up, approval, keys)? See [company-onboarding.md](company-onboarding.md).
+> Looking for how a _company_ gets started (sign-up, approval, keys)? See [company-onboarding.md](company-onboarding.md). For the API a company uses from its own server (including skills), see [api.md](api.md).
 
 How a web front end talks to the chatbot API. This is the **MVP surface**: one tenant, one bot, one shared API key, Gemini as the model. It is a strict subset of the planned `/api/v1`: routes, envelope and event names will not change when real authentication arrives (F2).
 
@@ -58,7 +58,7 @@ Failures of the model itself do **not** come as HTTP errors: the run ends `faile
 
 ### `POST /conversations`
 
-Creates a conversation. No body. `201`:
+Creates a conversation. The body is optional: `{ "end_user": { "token": "...", "expires_at": "<ISO date with zone>" } }` hands over the signed-in person's token so skills can act as them (see [company-onboarding.md](company-onboarding.md) section 9.6). `201`:
 
 ```json
 { "data": { "id": "<uuid>", "status": "bot", "created_at": "..." } }
@@ -77,7 +77,7 @@ Sends a user message. The model is **never** called inside this request: it crea
 }
 ```
 
-Body: `{ "text": "..." }`, 1 to 8000 characters, not blank. Then open the events stream for `run.id` (section 5).
+Body: `{ "text": "..." }`, 1 to 8000 characters, not blank. An optional `end_user` (same shape as above) replaces the stored person's token. Then open the events stream for `run.id` (section 5).
 
 ### `GET /conversations/{id}/messages`
 
@@ -123,6 +123,27 @@ The history, oldest first. Only what a chat UI shows (`user` and `assistant`):
 }
 ```
 
+### `GET /runs/{id}/approvals` and `POST /runs/{id}/approvals`
+
+A skill with `confirm` makes the run wait (`requires_action`) until a person decides each call. `GET` lists the run's calls that asked for confirmation:
+
+```json
+{
+  "data": [
+    {
+      "call_id": "call-1",
+      "skill": "create_service",
+      "status": "pending",
+      "input_hash": "<hash>",
+      "arguments": { "property_id": "p-7" },
+      "created_at": "..."
+    }
+  ]
+}
+```
+
+`POST` decides one: body `{ "call_id", "decision": "approve" | "reject", "input_hash" }` (all three required, `422` naming the field otherwise). `200` returns `{ "run": ..., "approval": { call_id, skill, status, input_hash, decided_at, decided_by } }` and the run goes back to `in_progress`. `422 APPROVAL_INVALID`: the hash is not the one of the waiting call. `409 APPROVAL_ALREADY_DECIDED`: it was decided already. `409 INVALID_STATE_TRANSITION`: the run is not waiting any more. Details: [company-onboarding.md](company-onboarding.md) section 9.7.
+
 ### `POST /runs/{id}/cancel`
 
 Stops a run. Returns the run. Safe to call twice; on a finished run it changes nothing. A queued run becomes `cancelled` at once; a running one is stopped at its next safe point and the **partial answer is kept** in the history. **Closing the stream never cancels a run**: only this call does.
@@ -135,7 +156,7 @@ queued -> in_progress -> completed
                       -> cancelled
 ```
 
-`requires_action` also exists in the contract (a tool needs approval). The MVP bot has no tools, so you will not see it, but treat it as "not finished, waiting".
+`requires_action` appears when a skill asks for a person's confirmation: the run is not finished, it is waiting. It goes back to `in_progress` when the call is approved or rejected (`POST /runs/{id}/approvals`), and a cancel ends it. The 120-second run limit does not count the time spent waiting.
 
 Terminal statuses: `completed`, `failed`, `cancelled`.
 
@@ -185,7 +206,16 @@ data: {"type":"message.delta","step_index":0,"text":"Hello "}
 | `run.cancelled`      | `status`                                                                        | Mark cancelled                                   |
 | `done`               | `status`                                                                        | Last event: close the stream                     |
 
-Also defined for later phases, ignore unknown names safely: `tool_call.delta`, `tool_call.ready`, `tool.result`, `tool.error`, `run.requires_action`.
+Events of runs that use skills (the `data` fields; `arguments` keep the casing your skill declared):
+
+| `event`               | Extra fields in `data`                                      | Use it to                                                       |
+| --------------------- | ----------------------------------------------------------- | --------------------------------------------------------------- |
+| `tool_call.ready`     | `step_index`, `call_id`, `skill`, `arguments`               | Show "looking up..." (the assistant decided to call a skill)    |
+| `tool.result`         | `step_index`, `call_id`, `summary` (up to 500 characters)   | Optional: show that it worked                                   |
+| `tool.error`          | `step_index`, `call_id`, `error: { code, message }`         | Optional: show that it failed (the assistant keeps going)       |
+| `run.requires_action` | `step_index`, `call_id`, `skill`, `arguments`, `input_hash` | **Ask the person to confirm**, then `POST /runs/{id}/approvals` |
+
+The stream stays open while the run waits (with `: ping` lines) and continues after the decision. `tool_call.delta` is defined for later; ignore unknown names safely.
 
 **Always handle unknown event types by ignoring them.** New ones can appear without a version change.
 
@@ -322,9 +352,24 @@ Roles: `company` (a company admin) and `super` (platform team). A resource outsi
 
 ### The signed-in company (`company`)
 
-`GET /company`, `POST /company/acknowledge` (clears the one-time `notice`), `POST /company/resubmit` (only when `rejected`), `PUT /company/rules` (body `{ rules: { only_my_business, no_prices, handoff, hide_personal_data, extra }, limits: { rpm, monthly_tokens } }`; limits are clamped under `cap`), `PUT /company/byok` (body `{ provider, model, secret }`), `DELETE /company/byok`.
+`GET /company`, `POST /company/acknowledge` (clears the one-time `notice`), `POST /company/resubmit` (only when `rejected`), `PUT /company/rules` (body `{ rules: { only_my_business, no_prices, handoff, hide_personal_data, extra }, limits: { rpm, monthly_tokens } }`; limits are clamped under `cap`), `PUT /company/byok` (body `{ provider, model, secret }`), `DELETE /company/byok`, and the skills routes below.
 
-`rules`, `limits` and `byok` need the company to be `approved` (otherwise `422`). **BYOK:** the provider key is stored **encrypted** in the database (AES-256-GCM, tied to the company, with the server's `SECRETS_KEK`), and only the provider, the model and the last four characters are ever returned. If the server has no `SECRETS_KEK`, saving a key answers `500` and stores nothing. Today chat answers still use the platform's model: the stored key is not used for calls yet.
+`rules`, `limits` and `byok` need the company to be `approved` (otherwise `422`). **BYOK:** the provider key is stored **encrypted** in the database (AES-256-GCM, tied to the company, with the server's `SECRETS_KEK`), and only the provider, the model and the last four characters are ever returned. If the server has no `SECRETS_KEK`, saving a key answers `500` and stores nothing. A conversation started with a company key answers with that company's own key; the console chat falls back to the platform's model when no key is connected (see "Company API keys" below).
+
+### The company's skills (`company`, approved)
+
+The assistant's abilities in the company's own system. Full guide: [company-onboarding.md](company-onboarding.md) section 9. These routes need the console's key and `X-User-Id`; a company API key gets `404`. They need `SECRETS_KEK` on the server (otherwise `500` and nothing is stored).
+
+| Route                                     | Body (`snake_case`)                                                                                                                                                                                 | Answer                                                               |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `GET /company/skills`                     | -                                                                                                                                                                                                   | The list of skills (never with a secret)                             |
+| `POST /company/skills`                    | `slug`, `description`, `url`, `input_schema` required; `kind` (`webhook` or `http`), `method`, `access` (`read` or `write`), `auth` (`none` or `user_token`), `confirm`, `timeout_ms`, `idempotent` | `201` `{ skill, secret, advice }`. **The `secret` is shown once.**   |
+| `PUT /company/skills/{id}`                | Any of `description`, `url`, `method`, `access`, `auth`, `confirm`, `input_schema`, `timeout_ms`, `idempotent`, `enabled`                                                                           | `{ skill, advice }`. A change that affects the call bumps `version`. |
+| `POST /company/skills/{id}/test`          | `{ arguments }` (an object that fits the schema, up to 16 KB)                                                                                                                                       | `{ ok, status, duration_ms, message }`. It is a real call.           |
+| `POST /company/skills/{id}/rotate-secret` | -                                                                                                                                                                                                   | `{ skill, secret }`. The old secret stops at once.                   |
+| `DELETE /company/skills/{id}`             | -                                                                                                                                                                                                   | `{ deleted: true }`                                                  |
+
+A skill is `{ id, slug, description, url, kind, method, access, auth, confirm, input_schema, timeout_ms, idempotent, enabled, version, created_at, updated_at }`. `422` names the failing field in `details.fields` (a bad URL or slug, a `{placeholder}` that is not a required argument, a webhook with a method other than `POST`, `user_token` on a webhook, `confirm: false` on a write with `user_token`, a schema outside the strict form). `404` for a skill of another company.
 
 ### User management (platform team) and own password
 
@@ -343,7 +388,7 @@ Passwords are 8 to 128 characters. Every one of these writes a line in the activ
 A company calls the chat routes with its own key as `Authorization: Bearer mk_live_...`. It works while the key is not revoked and the company is `approved`; otherwise `401`.
 
 - The key's company **is** the tenant: it only reaches conversations and runs opened with its own keys. Another company's (or the console's) ids answer `404`.
-- Allowed: `POST /conversations`, `GET|POST /conversations/{id}/messages`, `PATCH|DELETE /conversations/{id}`, `GET /runs/{id}`, `POST /runs/{id}/cancel`, `GET /runs/{id}/events`. Not `GET /conversations` (the list is per console user).
+- Allowed: `POST /conversations`, `GET|POST /conversations/{id}/messages`, `PATCH|DELETE /conversations/{id}`, `GET /runs/{id}`, `POST /runs/{id}/cancel`, `GET /runs/{id}/events`, `GET|POST /runs/{id}/approvals`. Not `GET /conversations` (the list is per console user).
 - Everything else (sign-in, users, companies, keys, settings) answers `404`, and an `X-User-Id` header with a company key is `401`.
 - The model that answers is the company's own (BYOK, Google only today). With no provider connected the run ends `failed` with `LLM_NOT_CONFIGURED` (`422` class, tenant fault): there is **no** fallback to the platform's key. Chat started from the company's own console (the shared key with `X-User-Id`) may still use the platform provider.
 - If the provider rejects the company's key the run ends `failed` with `LLM_KEY_INVALID`. The worker process (when run separately from the API) also needs `SECRETS_KEK`, the same value as the API's, to open stored keys.
@@ -365,14 +410,14 @@ Send `X-User-Id` on the chat routes and each thread is saved under that user:
 
 ## 8. What the MVP does not have (yet)
 
-| Missing                                    | Planned | Effect on the front                                                       |
-| ------------------------------------------ | ------- | ------------------------------------------------------------------------- |
-| Per-tenant HMAC auth, end-user tokens      | F2      | One shared key; no per-user isolation. Do not expose real user data.      |
-| `Idempotency-Key`                          | F5      | A retried `POST .../messages` creates a second run. Do not auto-retry it. |
-| Rate limits (except login)                 | F5      | Debounce sends in the UI                                                  |
-| Tools (skills), approvals, handoff, memory | F3, F6  | The bot only chats                                                        |
-| OpenAPI document, SDK                      | F5      | This guide is the contract                                                |
-| Message limit                              | -       | 8000 characters per message                                               |
+| Missing                               | Planned | Effect on the front                                                       |
+| ------------------------------------- | ------- | ------------------------------------------------------------------------- |
+| Per-tenant HMAC auth, end-user tokens | F2      | One shared key; no per-user isolation. Do not expose real user data.      |
+| `Idempotency-Key`                     | F5      | A retried `POST .../messages` creates a second run. Do not auto-retry it. |
+| Rate limits (except login)            | F5      | Debounce sends in the UI                                                  |
+| Handoff to a person, memory           | F6      | The bot has no handoff and no memory across conversations                 |
+| OpenAPI document, SDK                 | F5      | This guide is the contract                                                |
+| Message limit                         | -       | 8000 characters per message                                               |
 
 ## 9. Backend: running the MVP
 

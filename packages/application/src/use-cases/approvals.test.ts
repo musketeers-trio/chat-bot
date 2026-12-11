@@ -54,6 +54,25 @@ describe("decideApproval", () => {
     expect(w.skills.effects).toHaveLength(1);
   });
 
+  it("lets a person take longer than the run's time limit to decide: waiting is not running", async () => {
+    const { w, runId, decide } = await paused();
+    // Ten minutes pass before the person answers; the limit is two.
+    w.clock.advance(10 * 60_000);
+    const r = await decide();
+    expect(r.ok).toBe(true);
+    expect(await w.execute(runId)).toEqual({ kind: "completed" });
+    expect(w.skills.effects).toHaveLength(1);
+  });
+
+  it("still stops a run that runs too long after it resumed", async () => {
+    const { w, runId, decide } = await paused();
+    w.clock.advance(10 * 60_000);
+    await decide();
+    // The time limit counts again from the moment the run resumed.
+    const run = await w.run(runId);
+    expect(run?.startedAt).toBe(w.clock.now());
+  });
+
   it("rejects: the run resumes and the tool never runs", async () => {
     const { w, runId, decide } = await paused();
     const r = await decide({ decision: "reject" });
