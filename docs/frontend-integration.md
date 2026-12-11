@@ -322,7 +322,7 @@ Roles: `company` (a company admin) and `super` (platform team). A resource outsi
 
 ### The signed-in company (`company`)
 
-`GET /company`, `POST /company/acknowledge` (clears the one-time `notice`), `POST /company/resubmit` (only when `rejected`), `PUT /company/rules` (body `{ rules: { only_my_business, no_prices, handoff, hide_personal_data, extra }, limits: { rpm, monthly_tokens } }`; limits are clamped under `cap`), `PUT /company/byok` (body `{ provider, model, secret }`), `DELETE /company/byok`.
+`GET /company`, `POST /company/acknowledge` (clears the one-time `notice`), `POST /company/resubmit` (only when `rejected`), `PUT /company/rules` (body `{ rules: { only_my_business, no_prices, handoff, hide_personal_data, extra }, limits: { rpm, monthly_tokens } }`; limits are clamped under `cap`), `GET /models` (providers and models from the database; `?provider=` filters), `GET|PUT|DELETE /company/byok` (`PUT` body `{ provider, model, secret }`), `POST /company/byok/test` (optional body `{ provider, model, secret }` to test a key before saving it; answers a report `{ ok, provider, model, duration_ms, error? }`). The company's own `mk_live_` key reaches `/models` and `/company/byok` too; see [api-reference.md](api-reference.md).
 
 `rules`, `limits` and `byok` need the company to be `approved` (otherwise `422`). **BYOK:** the provider key is stored **encrypted** in the database (AES-256-GCM, tied to the company, with the server's `SECRETS_KEK`), and only the provider, the model and the last four characters are ever returned. If the server has no `SECRETS_KEK`, saving a key answers `500` and stores nothing. Today chat answers still use the platform's model: the stored key is not used for calls yet.
 
@@ -350,6 +350,23 @@ A company calls the chat routes with its own key as `Authorization: Bearer mk_li
 
 Walkthrough for the company's developers: [company-onboarding.md](company-onboarding.md) section 7.
 
+### Skills (company console and company API key)
+
+The company's own capabilities for the assistant. Two callers reach these routes and see the same data: the console's shared key with `X-User-Id` of a **company** user, and the company's own `mk_live_` key (`Authorization: Bearer mk_live_...`, no `X-User-Id`), so a company can register and manage skills from its own systems. Platform staff get `404`, and another company's skill ids answer `404`. There are no per-key scopes yet: any active key of the company can manage its skills. Creating, editing, rotating and testing need the company to be `approved` (otherwise `422`). All of them need `SECRETS_KEK` on the server (otherwise `500`).
+
+| Route                             | Body                                                                               | Answer                                                                             |
+| --------------------------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `GET /skills`                     | -                                                                                  | `[ skill ]`, ordered by `slug`                                                     |
+| `POST /skills`                    | `{ slug, description, url, input_schema, timeout_ms?, idempotent? }`               | `201` `{ skill, secret, advice }`. **`secret` (`whsec_...`) is shown once.**       |
+| `PATCH /skills/{id}`              | any of `description`, `url`, `input_schema`, `timeout_ms`, `idempotent`, `enabled` | `{ skill, advice }`. A change to what the assistant sees or calls bumps `version`. |
+| `DELETE /skills/{id}`             | -                                                                                  | `{ id, deleted: true }`                                                            |
+| `POST /skills/{id}/rotate-secret` | -                                                                                  | `{ skill, secret }`. The old secret stops working at once.                         |
+| `POST /skills/{id}/test`          | `{ arguments }`                                                                    | `{ ok, status, duration_ms, message }`. Sends a signed call with `mode: "test"`.   |
+
+A `skill` is `{ id, slug, description, url, input_schema, timeout_ms, idempotent, enabled, version, created_at, updated_at }`. The signing secret is never part of it, not even sealed. `slug` matches `^[a-z][a-z0-9_]{1,63}$` (no `__`) and is the tool name the model sees. `url` must be `https` and public (a name or address that resolves to a private range is refused at call time as well). `input_schema` must be in the strict subset: `type: "object"`, `additionalProperties: false`, every property listed in `required`, an optional one written as `["string", "null"]`; keywords outside `type`, `description`, `enum`, `items`, `properties`, `required`, `additionalProperties` are refused. A company may have 50 skills. Errors: `422 VALIDATION_FAILED` with `details.fields` (`slug`, `description`, `url`, `input_schema`, `timeout_ms`, `arguments`), `409 CONFLICT` for a taken `slug`.
+
+How the assistant uses them, what the company's server receives and how it verifies the signature: [company-onboarding.md](company-onboarding.md) section 6b.
+
 ### Platform API keys (both roles)
 
 `GET /keys` (a company sees its own; staff may add `?company_id=`), `POST /keys` (body `{ label }`; staff also send `company_id`), `POST /keys/{id}/revoke`. The response to `POST /keys` is `{ key, secret }`: **the secret is shown once and cannot be read again** (only its SHA-256 is stored). Keys can only be created for `approved` companies.
@@ -365,14 +382,14 @@ Send `X-User-Id` on the chat routes and each thread is saved under that user:
 
 ## 8. What the MVP does not have (yet)
 
-| Missing                                    | Planned | Effect on the front                                                       |
-| ------------------------------------------ | ------- | ------------------------------------------------------------------------- |
-| Per-tenant HMAC auth, end-user tokens      | F2      | One shared key; no per-user isolation. Do not expose real user data.      |
-| `Idempotency-Key`                          | F5      | A retried `POST .../messages` creates a second run. Do not auto-retry it. |
-| Rate limits (except login)                 | F5      | Debounce sends in the UI                                                  |
-| Tools (skills), approvals, handoff, memory | F3, F6  | The bot only chats                                                        |
-| OpenAPI document, SDK                      | F5      | This guide is the contract                                                |
-| Message limit                              | -       | 8000 characters per message                                               |
+| Missing                               | Planned | Effect on the front                                                       |
+| ------------------------------------- | ------- | ------------------------------------------------------------------------- |
+| Per-tenant HMAC auth, end-user tokens | F2      | One shared key; no per-user isolation. Do not expose real user data.      |
+| `Idempotency-Key`                     | F5      | A retried `POST .../messages` creates a second run. Do not auto-retry it. |
+| Rate limits (except login)            | F5      | Debounce sends in the UI                                                  |
+| Approvals for skills, handoff, memory | F3, F6  | A skill runs as soon as the model calls it, with no human approval        |
+| OpenAPI document, SDK                 | F5      | This guide is the contract                                                |
+| Message limit                         | -       | 8000 characters per message                                               |
 
 ## 9. Backend: running the MVP
 

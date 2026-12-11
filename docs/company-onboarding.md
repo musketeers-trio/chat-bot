@@ -1,5 +1,7 @@
 # Connecting a company: from sign-up to first conversation
 
+> Looking for the reference (every route, field, error and event)? See [api-reference.md](api-reference.md).
+
 For the people at a company that wants to use the assistant, and for the Musk team that approves it. This describes what works **today**. Anything that does not work yet is marked **Not available yet**, so nobody builds on it by mistake.
 
 There are two ways to use it: the **console** (a web app, for people) and the **API** (for your own app or server, with your API key).
@@ -68,6 +70,7 @@ Console, **Tu IA** section. You use your own account with the model provider, so
 1. Choose the provider and a model, paste your provider key and save.
 2. The key is stored **encrypted** in the database. The console shows only the provider, the model and the last four characters, and never the key again.
 3. To change it, paste a new one. To remove it, use the remove button; the stored key is deleted.
+4. From your own systems, use the API: `GET /models` lists the providers and models (`?provider=google` filters), `POST /company/byok/test` checks a key before you save it, and `PUT /company/byok` with `{ "provider", "model", "secret" }` and your API key connects it. See [api-reference.md](api-reference.md).
 
 Which provider answers depends on how the conversation was started:
 
@@ -93,6 +96,116 @@ Console, **Reglas** section.
 Open `<console>/` (the chat). It is available once you are approved. Each conversation is saved under your account: you can reopen it later from the left list, rename it and delete it for good.
 
 Your personal look (color, tone, name, theme) is saved in your account too, so it follows you to another device.
+
+## 6b. Skills: let the assistant act in your app
+
+Console, **Skills** section. A skill is one thing your app can do, for example "create a service in SOS". You describe it; when a person asks for it in the chat, the assistant calls **your server** with the data it collected, and tells the person what your server answered.
+
+Register one skill per action:
+
+| Field                  | What to write                                                                                                                                                                    |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Name                   | Lower case letters, numbers and `_`, starting with a letter, 2 to 64 characters. It cannot be changed. Example: `crear_servicio`.                                                |
+| What it does           | The assistant reads this to decide **when** to use the skill. Write at least three sentences: what it does, when to use it, when not to.                                         |
+| Server address         | `https://...`, a public address. Local, private and internal addresses are refused.                                                                                              |
+| Data it needs          | The arguments the assistant must collect. Each one has a name, a type and a short description; an optional one may be left out. Musk builds the strict schema from this for you. |
+| Maximum response time  | 1 to 30 seconds (default 5).                                                                                                                                                     |
+| Can be repeated safely | Only if calling it twice has no double effect. Then a failed call is retried once (same `webhook-id`).                                                                           |
+
+When you create the skill the console shows its **signing secret** (`whsec_...`) **once**. Copy it into your server's configuration. It is stored encrypted and cannot be read again; **Cambiar secreto** issues a new one and the old one stops working at once. You can also switch a skill off (the assistant no longer sees it), edit it (each change to what the assistant sees or calls makes a new version), delete it, and **Probar** it: that sends a signed call with `"mode": "test"` and data you type.
+
+### Example: create a service in SOS
+
+Description: _"Crea un servicio de grúa en SOS. Úsala cuando la persona pida una grúa y ya haya dado la dirección y la placa. No la uses para consultar el estado de un servicio."_
+
+Data: `direccion` (text, required), `placa` (text, required), `notas` (text, optional).
+
+### Register skills from your own systems (API)
+
+Everything the console does with skills is also available with your API key, so you can register and update skills from your deployment pipeline. Same routes, `Authorization: Bearer mk_live_...`:
+
+```bash
+curl -X POST "https://<api>/api/v1/skills" \
+  -H "Authorization: Bearer $MUSK_KEY" -H "Content-Type: application/json" \
+  -d '{
+    "slug": "crear_servicio",
+    "description": "Crea un servicio de grúa en SOS. Úsala cuando la persona pida una grúa y ya haya dado la dirección y la placa. No la uses para consultar el estado de un servicio.",
+    "url": "https://api.tuapp.com/musk/crear-servicio",
+    "timeout_ms": 5000,
+    "idempotent": false,
+    "input_schema": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "direccion": { "type": "string", "description": "Where the vehicle is" },
+        "placa": { "type": "string" },
+        "notas": { "type": ["string", "null"] }
+      },
+      "required": ["direccion", "placa", "notas"]
+    }
+  }'
+# -> 201 { "data": { "skill": { ... }, "secret": "whsec_...", "advice": [] } }   (the secret is shown once)
+```
+
+Also `GET /skills`, `PATCH /skills/{id}` (change anything, or `{"enabled": false}`), `DELETE /skills/{id}`, `POST /skills/{id}/rotate-secret` and `POST /skills/{id}/test`. The full list and the schema rules are in [frontend-integration.md](frontend-integration.md). Treat the key like a password: anyone who holds it can point your skills at another address.
+
+### What your server receives
+
+An HTTPS `POST` with `Content-Type: application/json` and this body:
+
+```json
+{
+  "call_id": "call-1",
+  "skill": "crear_servicio",
+  "version": 1,
+  "arguments": { "direccion": "Calle 1 #2-3", "placa": "ABC123", "notas": null },
+  "conversation_id": "…",
+  "run_id": "…",
+  "mode": "live"
+}
+```
+
+`mode` is `test` for a call made from the console's **Probar** button. Read the body tolerantly (ignore fields you do not know). Answer with a `2xx` and a JSON body: that JSON is what the assistant reads, so put what the person needs to hear in it (`{ "id": "SOS-123", "eta_minutes": 15 }`). Any other answer is reported to the assistant as a failure it can explain.
+
+| Your server answers                 | The assistant is told                                                                     |
+| ----------------------------------- | ----------------------------------------------------------------------------------------- |
+| `2xx` with JSON                     | That JSON (up to 64 KiB; longer answers are cut and flagged `truncated`).                 |
+| `2xx` with plain text               | The text. An empty answer counts as `null`.                                               |
+| `4xx`                               | `skill.error.http` with the status and the start of your answer. Not retried.             |
+| `3xx`                               | `skill.error.http` (`redirect`). Redirects are never followed.                            |
+| `5xx`, no answer, connection failed | `skill.error.http` / `skill.error.timeout`. Retried once only if the skill is repeatable. |
+
+A `4xx` body such as `{"error":"address unknown"}` is useful: the assistant can ask the person to correct the data.
+
+### Verify the signature
+
+Every call is signed with [Standard Webhooks](https://www.standardwebhooks.com): headers `webhook-id`, `webhook-timestamp` (seconds) and `webhook-signature` (`v1,<base64>`), an HMAC-SHA256 with your `whsec_` secret over `"<webhook-id>.<webhook-timestamp>.<raw body>"`. **Verify it on the raw body before doing anything**, and reject a timestamp older than five minutes. `webhook-id` stays the same on a retry: use it to avoid creating the service twice.
+
+```js
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+// secret: the whsec_... value shown when you created the skill
+export function verify(secret, headers, rawBody) {
+  const id = headers["webhook-id"];
+  const ts = headers["webhook-timestamp"];
+  if (Math.abs(Date.now() / 1000 - Number(ts)) > 300) return false;
+  const key = Buffer.from(secret.replace("whsec_", ""), "base64");
+  const expected = createHmac("sha256", key).update(`${id}.${ts}.${rawBody}`).digest("base64");
+  return headers["webhook-signature"].split(" ").some((s) => {
+    const given = Buffer.from(s.split(",")[1] ?? "");
+    return (
+      given.length === Buffer.byteLength(expected) && timingSafeEqual(given, Buffer.from(expected))
+    );
+  });
+}
+```
+
+### Limits you should know about
+
+- **No approval step yet.** The assistant runs a skill as soon as it decides to, without asking the person. Validate everything on your server and avoid actions that cannot be undone. Human approval before a sensitive skill is the next planned step.
+- The body carries no end-user identity yet, so your server cannot tell which of your customers is chatting.
+- A new secret replaces the old one immediately (no overlap period).
+- Your rules and limits (section 5) are still not applied to the answers.
+- Calls leave the platform through one safe client: HTTPS only, the address is resolved and checked on **every** call, the connection goes to the checked address and redirects are not followed. A private or internal address is refused at call time even if it was accepted at registration.
 
 ## 7. Call the API from your app
 
@@ -157,15 +270,16 @@ In the admin panel:
 
 ## Quick answers
 
-| Question                                    | Answer                                                                                                                                                                      |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| I registered and see "in review" for long   | The Musk team has not reviewed it yet. Ask them; the page updates on its own once they decide.                                                                              |
-| "Ese correo ya tiene una cuenta"            | The email is already registered. Sign in, or ask the Musk team to reset the password.                                                                                       |
-| "Correo o contraseña incorrectos"           | Wrong email or password, **or** the account was turned off. The message is the same on purpose.                                                                             |
-| "Demasiados intentos"                       | Too many wrong passwords. Wait 15 minutes.                                                                                                                                  |
-| I lost my API key                           | It cannot be shown again. Revoke it and create a new one.                                                                                                                   |
-| Can several people from my company sign in? | Not yet: one administrator account per company.                                                                                                                             |
-| Where is my data?                           | In the platform's database: account, settings, conversations, keys (hash only) and your provider key (encrypted). Nothing is kept in the browser except the sign-in cookie. |
+| Question                                    | Answer                                                                                                                                                                                          |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| I registered and see "in review" for long   | The Musk team has not reviewed it yet. Ask them; the page updates on its own once they decide.                                                                                                  |
+| "Ese correo ya tiene una cuenta"            | The email is already registered. Sign in, or ask the Musk team to reset the password.                                                                                                           |
+| "Correo o contraseña incorrectos"           | Wrong email or password, **or** the account was turned off. The message is the same on purpose.                                                                                                 |
+| "Demasiados intentos"                       | Too many wrong passwords. Wait 15 minutes.                                                                                                                                                      |
+| I lost my API key                           | It cannot be shown again. Revoke it and create a new one.                                                                                                                                       |
+| The assistant never calls my skill          | Is it **Activa**? Does the description say when to use it? Use **Probar** to check the address, the signature and your answer. A key with no connected AI provider fails before any skill runs. |
+| Can several people from my company sign in? | Not yet: one administrator account per company.                                                                                                                                                 |
+| Where is my data?                           | In the platform's database: account, settings, conversations, keys (hash only) and your provider key (encrypted). Nothing is kept in the browser except the sign-in cookie.                     |
 
 ## Technical reference
 

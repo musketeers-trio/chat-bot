@@ -652,3 +652,55 @@ describe("executeRun: provider chosen per run", () => {
     ]);
   });
 });
+
+describe("executeRun: tools resolved per run", () => {
+  const spyTools = (inner: LlmProvider, seen: LlmRequest[]): LlmProvider => ({
+    id: inner.id,
+    capabilities: (m) => inner.capabilities(m),
+    stream: (request): AsyncIterable<LlmStreamPart> => {
+      seen.push(request);
+      return inner.stream(request);
+    },
+  });
+
+  it("offers the resolved tools to the model, sorted by name, and runs a call to one of them", async () => {
+    const seen: LlmRequest[] = [];
+    const w = createWorld({
+      script: scripts.oneTool("zeta__go", { id: 1 }, "Done."),
+      wrapLlm: (inner) => spyTools(inner, seen),
+      skills: { zeta__go: ok(5) },
+    });
+    const conversation = await w.conversation();
+    const runId = await w.send(conversation, "go");
+    const deps = {
+      ...w.deps,
+      resolveTools: () => Promise.resolve([tool("zeta__go"), tool("alpha__go")]),
+    };
+    expect(await w.execute(runId, deps)).toEqual({ kind: "completed" });
+    expect(seen[0]?.tools.map((t) => t.name)).toEqual(["alpha__go", "zeta__go"]);
+    expect(w.skills.effects.map((c) => c.skill)).toEqual(["zeta__go"]);
+  });
+
+  it("keeps the bot version's own tool when a resolved one has the same name", async () => {
+    const seen: LlmRequest[] = [];
+    const w = createWorld({
+      script: scripts.plainAnswer("ok"),
+      tools: [tool("crm__lookup", { description: "from the bot" })],
+      wrapLlm: (inner) => spyTools(inner, seen),
+    });
+    const runId = await w.send(await w.conversation(), "hi");
+    const deps = {
+      ...w.deps,
+      resolveTools: () =>
+        Promise.resolve([
+          tool("crm__lookup", { description: "from the company" }),
+          tool("sos__other"),
+        ]),
+    };
+    await w.execute(runId, deps);
+    expect(seen[0]?.tools.map((t) => [t.name, t.description])).toEqual([
+      ["crm__lookup", "from the bot"],
+      ["sos__other", expect.any(String)],
+    ]);
+  });
+});

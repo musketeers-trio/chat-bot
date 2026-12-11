@@ -3,9 +3,10 @@
 
 import type { Run } from "@chatbot/domain";
 
+import type { ProviderName } from "./providers";
+
 export type UserRole = "super" | "company";
 export type CompanyStatus = "pending" | "approved" | "rejected" | "suspended";
-export type ProviderName = "openai" | "anthropic" | "google";
 
 export interface Limits {
   readonly rpm: number;
@@ -160,3 +161,5 @@ export interface SecretBox {
 export type CompanyOfRun = (
   run: Run,
 ) => Promise<{ readonly companyId: string; readonly viaConsole: boolean } | undefined>;
+
+export * from "./providers";

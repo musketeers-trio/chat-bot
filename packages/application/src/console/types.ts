@@ -1,14 +1,30 @@
 import type { DomainError, Result } from "@chatbot/domain";
-import type { SkillDeps } from "./skills";
 import type {
   ApiKeyMinter,
   Clock,
   ConsoleStore,
   IdGenerator,
   PasswordHasher,
+  ProviderCatalog,
+  ProviderProbe,
   SecretBox,
+  SigningSecretGenerator,
+  SkillInvoker,
+  SkillRegistry,
   UserRole,
 } from "@chatbot/ports";
+
+/** What the skills use cases need besides the console's own dependencies. */
+export interface SkillDeps {
+  readonly registry: SkillRegistry;
+  readonly secretGenerator: SigningSecretGenerator;
+  readonly invoker: SkillInvoker;
+  /**
+   * DEVELOPMENT ONLY. Accept `http://` and local addresses (`localhost`) as a skill's URL, to
+   * try one against a server on this machine. Must match the egress client's `allowLocal`.
+   */
+  readonly allowLocalUrls?: boolean;
+}
 
 export interface ConsoleDeps {
   readonly store: ConsoleStore;
@@ -18,6 +34,10 @@ export interface ConsoleDeps {
   readonly ids: IdGenerator;
   /** Encrypts the companies' provider keys. Without it, saving one is refused (never stored plain). */
   readonly secrets?: SecretBox;
+  /** The providers and models, from the database. Without it the built-in list is used. */
+  readonly providers?: ProviderCatalog;
+  /** Makes the test call for `testByok`. Without it the connection test is unavailable. */
+  readonly probe?: ProviderProbe;
   /** The skills registry and its helpers. Without it the skills routes are unavailable. */
   readonly skills?: SkillDeps;
 }

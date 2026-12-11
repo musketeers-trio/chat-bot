@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-unnecessary-type-assertion, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-explicit-any, @typescript-eslint/restrict-template-expressions -- res.json() is untyped by design; these tests read response bodies directly */
 import { AesGcmSecretBox } from "@chatbot/adapters-crypto";
+import { createCompanyOfRun } from "@chatbot/adapters-persistence";
 import { FakeLlmProvider, createByokResolver, scripts } from "@chatbot/adapters-llm";
 import {
   approveCompany,
@@ -71,7 +72,12 @@ async function setup() {
   const engine: RunEngineDeps = {
     persistence,
     llm: platformLlm,
-    resolveLlm: createByokResolver({ persistence, store, secrets, platform: platformLlm }),
+    resolveLlm: createByokResolver({
+      store,
+      secrets,
+      platform: platformLlm,
+      companyOf: createCompanyOfRun({ persistence, store }),
+    }),
     skills: new FakeSkillExecutor({}),
     events,
     configurations,

@@ -2,13 +2,14 @@
 
 Project documentation. Start here.
 
-| Document                                                                                                   | What it is                                                                                                     |
-| ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| [mapa-plataforma.html](mapa-plataforma.html)                                                               | Interactive map: architecture, the 13-step journey of a message, phases, open decisions. Open it in a browser. |
-| [../reports/Plataformas de chatbot de referencia.md](<../reports/Plataformas de chatbot de referencia.md>) | Research report. 35 gaps found against reference platforms, the full F0-F11 plan, sources.                     |
-| [adr/](adr/README.md)                                                                                      | Architecture decisions and what is still open.                                                                 |
-| [glossary.md](glossary.md)                                                                                 | One meaning per domain word.                                                                                   |
-| [threat-model.md](threat-model.md)                                                                         | OWASP risks and platform-specific threats mapped to phases.                                                    |
+| Document                                                                                                   | What it is                                                                                                            |
+| ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| [mapa-plataforma.html](mapa-plataforma.html)                                                               | Interactive map: architecture, the 13-step journey of a message, phases, open decisions. Open it in a browser.        |
+| [../reports/Plataformas de chatbot de referencia.md](<../reports/Plataformas de chatbot de referencia.md>) | Research report. 35 gaps found against reference platforms, the full F0-F11 plan, sources.                            |
+| [adr/](adr/README.md)                                                                                      | Architecture decisions and what is still open.                                                                        |
+| [api-reference.md](api-reference.md)                                                                       | The company API: conventions, errors, conversations, runs and events, skills, and the signed call a company receives. |
+| [glossary.md](glossary.md)                                                                                 | One meaning per domain word.                                                                                          |
+| [threat-model.md](threat-model.md)                                                                         | OWASP risks and platform-specific threats mapped to phases.                                                           |
 
 Team standards: [standards/](standards/README.md). The API standard is adopted in [ADR 0009](adr/0009-adopt-api-standard.md).
 

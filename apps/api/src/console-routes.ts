@@ -4,18 +4,23 @@ import {
   changeOwnPassword,
   createStaff,
   createKey,
+  createSkill,
+  deleteSkill,
   getCompany,
   getOwnCompany,
   getSettings,
   listCompanies,
   listKeys,
   listLog,
+  listProviders,
+  listSkills,
   listUsers,
   login,
   reactivateCompany,
   registerCompany,
   rejectCompany,
   removeByok,
+  rotateSkillSecret,
   resetPassword,
   resubmitCompany,
   revokeKey,
@@ -25,6 +30,9 @@ import {
   setCap,
   setUserDisabled,
   suspendCompany,
+  testByok,
+  testSkill,
+  updateSkill,
   type Actor,
   type ConsoleDeps,
 } from "@chatbot/application";
@@ -36,6 +44,7 @@ import {
   toPublicCompany,
   toPublicKey,
   toPublicLog,
+  toPublicSkill,
   toPublicUser,
   toPublicUserRow,
 } from "./http/public";
@@ -70,12 +79,26 @@ interface Body {
   readonly handoff?: unknown;
   readonly hide_personal_data?: unknown;
   readonly extra?: unknown;
+  readonly slug?: unknown;
+  readonly description?: unknown;
+  readonly url?: unknown;
+  readonly input_schema?: unknown;
+  readonly timeout_ms?: unknown;
+  readonly idempotent?: unknown;
+  readonly enabled?: unknown;
+  readonly arguments?: unknown;
 }
 
 const bodyOf = (request: FastifyRequest): Body => {
   const body = request.body;
   return typeof body === "object" && body !== null && !Array.isArray(body) ? body : {};
 };
+/** The JSON types an optional body field may be checked against. */
+interface TypeOf {
+  readonly string: string;
+  readonly number: number;
+  readonly boolean: boolean;
+}
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 const limitsOf = (value: unknown): { rpm: number; monthlyTokens: number } => {
   const v = typeof value === "object" && value !== null ? (value as Body) : {};
@@ -129,6 +152,33 @@ export function registerConsoleRoutes(
       ...(user.companyId === undefined ? {} : { companyId: user.companyId }),
     };
   };
+
+  /** An optional field of a known type. A value of another type is refused, never ignored. */
+  const optional = <K extends keyof TypeOf>(
+    value: unknown,
+    field: string,
+    type: K,
+  ): TypeOf[K] | undefined => {
+    if (value === undefined) return undefined;
+    if (typeof value !== type) {
+      throw new ApiError(
+        domainError("VALIDATION_FAILED", `${field} must be a ${type}`, "tenant", {
+          fields: [field],
+        }),
+      );
+    }
+    return value as TypeOf[K];
+  };
+
+  /**
+   * Some routes are for the company's console users **and** for its own API key, so a company can
+   * set itself up from its own systems (skills, its provider key). A company key stands for the
+   * company itself.
+   */
+  const companyActorOf = async (request: FastifyRequest): Promise<Actor> =>
+    request.companyId === ""
+      ? actorOf(request)
+      : { userId: `key:${request.companyId}`, role: "company", companyId: request.companyId };
 
   const idParam = (request: FastifyRequest): string => {
     const id = (request.params as { id?: string }).id ?? "";
@@ -364,10 +414,31 @@ export function registerConsoleRoutes(
     );
     return envelope(request, toPublicCompany(company));
   });
+  /** The providers and models a company can pick from. Any authenticated caller may read it. */
+  app.get(`${PREFIX}/models`, async (request) => {
+    const only = (request.query as { provider?: unknown } | undefined)?.provider;
+    const providers = unwrap(
+      await listProviders(deps, typeof only === "string" ? only : undefined),
+    );
+    return envelope(
+      request,
+      providers.map((p) => ({
+        provider: p.provider,
+        label: p.label,
+        supported: p.supported,
+        models: p.models.map((id) => ({ id })),
+      })),
+    );
+  });
+  /** The connected provider: provider, model and last four characters, never the key. */
+  app.get(`${PREFIX}/company/byok`, async (request) => {
+    const company = unwrap(await getOwnCompany(deps, await companyActorOf(request)));
+    return envelope(request, toPublicCompany(company).byok);
+  });
   app.put(`${PREFIX}/company/byok`, async (request) => {
     const b = bodyOf(request);
     const company = unwrap(
-      await saveByok(deps, await actorOf(request), {
+      await saveByok(deps, await companyActorOf(request), {
         provider: text(b.provider) as never,
         model: text(b.model),
         secret: text(b.secret),
@@ -375,8 +446,30 @@ export function registerConsoleRoutes(
     );
     return envelope(request, toPublicCompany(company));
   });
+  /**
+   * One small real call to the provider, to check the configuration answers. With a body
+   * `{ provider, model, secret }` it tests that key without saving it; without one, the stored key.
+   */
+  app.post(`${PREFIX}/company/byok/test`, async (request) => {
+    const b = bodyOf(request);
+    const candidate =
+      b.provider === undefined && b.model === undefined && b.secret === undefined
+        ? undefined
+        : { provider: text(b.provider), model: text(b.model), secret: text(b.secret) };
+    const report = unwrap(await testByok(deps, await companyActorOf(request), candidate));
+    return envelope(request, {
+      ok: report.ok,
+      provider: report.provider,
+      model: report.model,
+      duration_ms: report.durationMs,
+      ...(report.error === undefined ? {} : { error: report.error }),
+    });
+  });
   app.delete(`${PREFIX}/company/byok`, async (request) =>
-    envelope(request, toPublicCompany(unwrap(await removeByok(deps, await actorOf(request))))),
+    envelope(
+      request,
+      toPublicCompany(unwrap(await removeByok(deps, await companyActorOf(request)))),
+    ),
   );
 
   /* platform API keys */
@@ -406,4 +499,79 @@ export function registerConsoleRoutes(
       toPublicKey(unwrap(await revokeKey(deps, await actorOf(request), idParam(request)))),
     ),
   );
+
+  /* the company's skills: capabilities of its own app that the assistant may call */
+  app.get(`${PREFIX}/skills`, async (request) =>
+    envelope(
+      request,
+      unwrap(await listSkills(deps, await companyActorOf(request))).map(toPublicSkill),
+    ),
+  );
+  app.post(`${PREFIX}/skills`, async (request, reply) => {
+    const actor = await companyActorOf(request);
+    const b = bodyOf(request);
+    const timeoutMs = optional(b.timeout_ms, "timeout_ms", "number");
+    const idempotent = optional(b.idempotent, "idempotent", "boolean");
+    const created = unwrap(
+      await createSkill(deps, actor, {
+        slug: text(b.slug),
+        description: text(b.description),
+        url: text(b.url),
+        inputSchema: b.input_schema,
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        ...(idempotent === undefined ? {} : { idempotent }),
+      }),
+    );
+    void reply.code(201);
+    // The signing secret is returned here, once. Only a sealed copy is stored.
+    return envelope(request, {
+      skill: toPublicSkill(created.skill),
+      secret: created.secret,
+      advice: created.advice,
+    });
+  });
+  app.patch(`${PREFIX}/skills/:id`, async (request) => {
+    const actor = await companyActorOf(request);
+    const id = idParam(request);
+    const b = bodyOf(request);
+    const description = optional(b.description, "description", "string");
+    const url = optional(b.url, "url", "string");
+    const timeoutMs = optional(b.timeout_ms, "timeout_ms", "number");
+    const idempotent = optional(b.idempotent, "idempotent", "boolean");
+    const enabled = optional(b.enabled, "enabled", "boolean");
+    const updated = unwrap(
+      await updateSkill(deps, actor, id, {
+        ...(description === undefined ? {} : { description }),
+        ...(url === undefined ? {} : { url }),
+        ...(b.input_schema === undefined ? {} : { inputSchema: b.input_schema }),
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        ...(idempotent === undefined ? {} : { idempotent }),
+        ...(enabled === undefined ? {} : { enabled }),
+      }),
+    );
+    return envelope(request, { skill: toPublicSkill(updated.skill), advice: updated.advice });
+  });
+  app.delete(`${PREFIX}/skills/:id`, async (request) => {
+    const actor = await companyActorOf(request);
+    const id = idParam(request);
+    unwrap(await deleteSkill(deps, actor, id));
+    return envelope(request, { id, deleted: true });
+  });
+  app.post(`${PREFIX}/skills/:id/rotate-secret`, async (request) => {
+    const actor = await companyActorOf(request);
+    const rotated = unwrap(await rotateSkillSecret(deps, actor, idParam(request)));
+    return envelope(request, { skill: toPublicSkill(rotated.skill), secret: rotated.secret });
+  });
+  app.post(`${PREFIX}/skills/:id/test`, async (request) => {
+    const actor = await companyActorOf(request);
+    const report = unwrap(
+      await testSkill(deps, actor, idParam(request), bodyOf(request).arguments),
+    );
+    return envelope(request, {
+      ok: report.ok,
+      status: report.status,
+      duration_ms: report.durationMs,
+      message: report.message,
+    });
+  });
 }

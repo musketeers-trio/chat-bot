@@ -1,4 +1,5 @@
 import { AesGcmSecretBox } from "@chatbot/adapters-crypto";
+import { SafeEgressClient, StandardWebhookSigner } from "@chatbot/adapters-egress";
 import {
   FakeLlmProvider,
   GeminiProvider,
@@ -8,9 +9,12 @@ import {
 import {
   PostgresConsoleStore,
   PostgresPersistence,
+  PostgresSkillRegistry,
   RedisEventBus,
+  createCompanyOfRun,
   pgPool,
 } from "@chatbot/adapters-persistence";
+import { HttpSkillExecutor, HttpSkillInvoker, createRunTools } from "@chatbot/adapters-skills";
 import { BullRunQueue } from "@chatbot/adapters-queue";
 import {
   createLogger,
@@ -66,27 +70,50 @@ export function composeWorker(config: WorkerConfig): ComposedWorker {
   const queue = new BullRunQueue({ redisUrl: config.redisUrl, concurrency: config.concurrency });
 
   const persistence = new PostgresPersistence(pgPool(pool));
+  const consoleStore = new PostgresConsoleStore(pgPool(pool));
   const platformLlm =
     config.llm.provider === "gemini"
       ? new GeminiProvider({ apiKey: config.llm.apiKey })
       : new FakeLlmProvider(scripts.plainAnswer("This is the fake model."));
+
+  const secrets =
+    config.secretsKek === undefined ? undefined : new AesGcmSecretBox(config.secretsKek);
+  const companyOf = createCompanyOfRun({ persistence, store: consoleStore });
+  const skillRegistry = new PostgresSkillRegistry(pgPool(pool));
+  const clock = { now: () => asInstant(Date.now()) };
+  // The company's own skills. Their secrets are sealed, so without the key none can be called.
+  const skills =
+    secrets === undefined
+      ? undefined
+      : {
+          skills: new HttpSkillExecutor({
+            persistence,
+            companyOf,
+            registry: skillRegistry,
+            secrets,
+            invoker: new HttpSkillInvoker({
+              egress: new SafeEgressClient({ allowLocal: config.egressAllowLocal }),
+              signer: new StandardWebhookSigner(),
+              clock,
+            }),
+          }),
+          resolveTools: createRunTools({ companyOf, registry: skillRegistry }),
+        };
 
   const engine: RunEngineDeps = {
     persistence,
     llm: platformLlm,
     // Each run uses its company's own provider key when it has one (same rule as the API).
     resolveLlm: createByokResolver({
-      persistence,
-      store: new PostgresConsoleStore(pgPool(pool)),
-      ...(config.secretsKek === undefined
-        ? {}
-        : { secrets: new AesGcmSecretBox(config.secretsKek) }),
+      store: consoleStore,
+      ...(secrets === undefined ? {} : { secrets }),
       platform: platformLlm,
+      companyOf,
     }),
-    skills: noSkills,
+    ...(skills ?? { skills: noSkills }),
     events: new RedisEventBus(redis),
     configurations: staticConfiguration(config),
-    clock: { now: () => asInstant(Date.now()) },
+    clock,
     ids: { next: () => randomUUID() },
     tracer: telemetry?.tracer ?? createNoopTracer(config.otelServiceName),
     meter: createOtelMeter(config.otelServiceName),

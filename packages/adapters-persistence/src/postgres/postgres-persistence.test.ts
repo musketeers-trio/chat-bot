@@ -2,12 +2,14 @@ import { PGlite } from "@electric-sql/pglite";
 import {
   consoleStoreContract,
   persistenceContract,
+  providerCatalogContract,
   skillRegistryContract,
 } from "@chatbot/ports/testing";
 import { describe, expect, it } from "vitest";
 
 import { runMigrations } from "./migrate";
 import { PostgresConsoleStore } from "./postgres-console-store";
+import { PostgresProviderCatalog } from "./postgres-provider-catalog";
 import { PostgresSkillRegistry } from "./postgres-skill-registry";
 import { PostgresPersistence } from "./postgres-persistence";
 import type { SqlClient, SqlPool } from "./sql";
@@ -57,6 +59,13 @@ skillRegistryContract("PostgresSkillRegistry (PGlite)", async () => {
   };
 });
 
+providerCatalogContract("PostgresProviderCatalog (PGlite)", async () => {
+  const db = new PGlite();
+  const pool = pglitePool(db);
+  await runMigrations(pool);
+  return { catalog: new PostgresProviderCatalog(pool), close: () => db.close() };
+});
+
 describe("migrations", () => {
   it("are idempotent: running them twice applies each once", async () => {
     const db = new PGlite();
@@ -80,6 +89,8 @@ describe("migrations", () => {
       "activity_log",
       "api_keys",
       "companies",
+      "llm_models",
+      "llm_providers",
       "skills",
       "user_settings",
       "users",
