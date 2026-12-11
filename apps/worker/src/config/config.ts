@@ -15,6 +15,11 @@ export interface WorkerConfig {
   readonly systemPrompt: string;
   /** 32 random bytes, base64: opens the companies' stored provider keys. Same value as the API's. */
   readonly secretsKek?: string;
+  /**
+   * DEVELOPMENT ONLY (`EGRESS_ALLOW_LOCAL=1`): lets a skill call plain http and local addresses, to
+   * try one against a server on this machine. Refused in production.
+   */
+  readonly egressAllowLocal: boolean;
 }
 
 export type ConfigResult =
@@ -65,6 +70,10 @@ export function loadConfig(env: Env): ConfigResult {
   if (secretsKek !== "" && Buffer.from(secretsKek, "base64").length !== 32) {
     errors.push("SECRETS_KEK must be 32 random bytes, base64 encoded");
   }
+  const egressAllowLocal = env["EGRESS_ALLOW_LOCAL"] === "1";
+  if (egressAllowLocal && nodeEnv === "production") {
+    errors.push("EGRESS_ALLOW_LOCAL must not be set in production");
+  }
   const otelServiceName = env["OTEL_SERVICE_NAME"] ?? "chatbot-worker";
 
   const rawConcurrency = env["WORKER_CONCURRENCY"] ?? "1";
@@ -95,6 +104,7 @@ export function loadConfig(env: Env): ConfigResult {
       systemPrompt:
         env["BOT_SYSTEM_PROMPT"] ??
         "You are a helpful assistant. Answer briefly and in the user's language.",
+      egressAllowLocal,
       ...(secretsKek === "" ? {} : { secretsKek }),
     },
   };

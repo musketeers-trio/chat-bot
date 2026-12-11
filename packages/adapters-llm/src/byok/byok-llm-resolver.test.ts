@@ -111,8 +111,7 @@ describe("createByokResolver", () => {
 
   it("uses the company's key for a thread opened by one of its console users", async () => {
     const { resolve, run } = await setup({
-      tenant: MVP_TENANT,
-      owner: true,
+      who: "console",
       byok: google,
       sealedKey: "AIza-company-key",
     });

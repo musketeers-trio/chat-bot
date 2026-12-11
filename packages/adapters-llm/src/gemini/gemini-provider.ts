@@ -33,9 +33,13 @@ const CAPABILITIES: ModelCapabilities = {
   parallelToolCalls: true,
 };
 
+/** Google's documented value for "this call has no signature I can give back". */
+const THOUGHT_SIGNATURE_SKIP = "skip_thought_signature_validator";
+
 interface GeminiPart {
   text?: string;
   functionCall?: { name: string; args?: unknown };
+  thoughtSignature?: string;
   functionResponse?: { name: string; response: JsonObject };
 }
 
@@ -200,7 +204,7 @@ function toBody(request: LlmRequest): Record<string, unknown> {
               functionDeclarations: request.tools.map((t) => ({
                 name: t.name,
                 description: t.description,
-                parameters: t.inputSchema,
+                parametersJsonSchema: t.inputSchema,
               })),
             },
           ],
@@ -216,7 +220,12 @@ function toContent(
     const parts: GeminiPart[] = [];
     if (message.text !== "") parts.push({ text: message.text });
     for (const call of message.toolCalls) {
-      parts.push({ functionCall: { name: call.name, args: call.arguments } });
+      parts.push({
+        functionCall: { name: call.name, args: call.arguments },
+        // Gemini refuses a history whose first function call of a turn has no thought signature.
+        // The real one is not stored with the call yet, so send Google's documented placeholder.
+        ...(parts.some((p) => p.functionCall) ? {} : { thoughtSignature: THOUGHT_SIGNATURE_SKIP }),
+      });
     }
     return parts.length === 0 ? undefined : { role: "model", parts };
   }

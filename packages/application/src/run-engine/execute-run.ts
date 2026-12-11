@@ -20,6 +20,7 @@ import {
   type ToolCallRequest,
   type ToolOutcome,
   type Usage,
+  type ToolDefinition,
 } from "@chatbot/domain";
 import type { LlmFailure, LlmProvider, Logger, RunJob, Span } from "@chatbot/ports";
 
@@ -123,6 +124,12 @@ export async function executeRun(deps: RunEngineDeps, job: RunJob): Promise<RunO
       llm = chosen.value.llm;
       if (chosen.value.model !== undefined) runConfig = { ...config, model: chosen.value.model };
     }
+    if (deps.resolveTools !== undefined) {
+      runConfig = {
+        ...runConfig,
+        tools: mergeTools(runConfig.tools, await deps.resolveTools(run)),
+      };
+    }
     const ctx: Ctx = {
       ...base,
       llm,
@@ -136,6 +143,16 @@ export async function executeRun(deps: RunEngineDeps, job: RunJob): Promise<RunO
     log.error("run.crashed", { errorName: error instanceof Error ? error.name : "unknown" });
     throw error;
   }
+}
+
+/** The bot version's tools plus the resolved ones, in a stable order (it protects the prompt cache). */
+function mergeTools(
+  own: readonly ToolDefinition[],
+  extra: readonly ToolDefinition[],
+): readonly ToolDefinition[] {
+  const taken = new Set(own.map((t) => t.name));
+  const added = extra.filter((t) => !taken.has(t.name));
+  return [...own, ...added].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
 const emptyConfig = (run: Run): RunConfiguration => ({

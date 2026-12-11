@@ -31,6 +31,11 @@ export interface ApiRuntimeConfig {
    * Optional so the service still starts without it; saving a key is then refused, never stored plain.
    */
   readonly secretsKek?: string;
+  /**
+   * DEVELOPMENT ONLY (`EGRESS_ALLOW_LOCAL=1`): lets a skill call plain http and local addresses, to
+   * try one against a server on this machine. Refused in production.
+   */
+  readonly egressAllowLocal: boolean;
 }
 
 export type ConfigResult =
@@ -97,6 +102,11 @@ export function loadConfig(env: Env): ConfigResult {
     errors.push("SECRETS_KEK must be 32 random bytes, base64 encoded");
   }
 
+  const egressAllowLocal = env["EGRESS_ALLOW_LOCAL"] === "1";
+  if (egressAllowLocal && nodeEnv === "production") {
+    errors.push("EGRESS_ALLOW_LOCAL must not be set in production");
+  }
+
   const apiKey = env["API_KEY"] ?? "";
   if (apiKey.length < 24) errors.push("API_KEY must be at least 24 characters");
 
@@ -154,6 +164,7 @@ export function loadConfig(env: Env): ConfigResult {
       tenantId: asTenantId(tenantId),
       botVersionId: asBotVersionId(botVersionId),
       sseHeartbeatMs,
+      egressAllowLocal,
       ...(secretsKek === "" ? {} : { secretsKek }),
     },
   };

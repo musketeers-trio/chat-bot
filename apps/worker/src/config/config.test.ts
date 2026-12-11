@@ -79,4 +79,15 @@ describe("worker config", () => {
       value: { llm: { model: "gemini-2.5-pro" }, systemPrompt: "Be a pirate." },
     });
   });
+
+  it("keeps outbound calls to local addresses off unless asked, and never in production", () => {
+    expect(loadConfig(valid)).toMatchObject({ ok: true, value: { egressAllowLocal: false } });
+    expect(loadConfig({ ...valid, EGRESS_ALLOW_LOCAL: "1" })).toMatchObject({
+      ok: true,
+      value: { egressAllowLocal: true },
+    });
+    const prod = loadConfig({ ...valid, NODE_ENV: "production", EGRESS_ALLOW_LOCAL: "1" });
+    expect(prod.ok).toBe(false);
+    if (!prod.ok) expect(prod.errors.join("\n")).toContain("EGRESS_ALLOW_LOCAL");
+  });
 });

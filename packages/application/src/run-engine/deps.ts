@@ -9,6 +9,7 @@ import type {
   Persistence,
   RunConfigurationSource,
   RunLlmResolver,
+  RunToolsResolver,
   SkillExecutor,
   Tracer,
 } from "@chatbot/ports";
@@ -20,6 +21,11 @@ export interface RunEngineDeps {
   readonly llm: LlmProvider;
   /** Per-run provider choice (the company's own key). Without it `llm` is always used. */
   readonly resolveLlm?: RunLlmResolver;
+  /**
+   * Per-run extra tools (the company's own skills). They are added to the bot version's tools,
+   * which win on a name clash. Without it a run only has the bot version's tools.
+   */
+  readonly resolveTools?: RunToolsResolver;
   readonly skills: SkillExecutor;
   readonly events: EventBus;
   readonly configurations: RunConfigurationSource;

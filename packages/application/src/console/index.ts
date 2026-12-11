@@ -1,5 +1,6 @@
 export * from "./accounts";
 export * from "./companies";
+export * from "./providers";
 export * from "./settings";
 export * from "./skills";
 export * from "./users";

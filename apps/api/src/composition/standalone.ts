@@ -4,8 +4,9 @@ import {
   createByokResolver,
   scripts,
 } from "@chatbot/adapters-llm";
+import { HttpSkillExecutor, createRunTools } from "@chatbot/adapters-skills";
 import { createNoopTracer, createOtelMeter } from "@chatbot/adapters-observability";
-import { MemoryEventBus } from "@chatbot/adapters-persistence";
+import { MemoryEventBus, createCompanyOfRun } from "@chatbot/adapters-persistence";
 import { MemoryRunQueue } from "@chatbot/adapters-queue";
 import { processRunJob, type ConsoleDeps, type RunEngineDeps } from "@chatbot/application";
 import { DEFAULT_RUN_LIMITS, type RunConfiguration } from "@chatbot/domain";
@@ -68,21 +69,41 @@ export function createStandalone(deps: StandaloneDeps): StandaloneRuntime {
         tools: [],
       }),
   };
+  const companyOf =
+    deps.console === undefined
+      ? undefined
+      : createCompanyOfRun({ persistence: deps.persistence, store: deps.console.store });
+  // The company's own skills: offered to the model per run and executed with the signed call.
+  const skills =
+    deps.console?.skills === undefined ||
+    deps.console.secrets === undefined ||
+    companyOf === undefined
+      ? undefined
+      : {
+          skills: new HttpSkillExecutor({
+            persistence: deps.persistence,
+            companyOf,
+            registry: deps.console.skills.registry,
+            secrets: deps.console.secrets,
+            invoker: deps.console.skills.invoker,
+          }),
+          resolveTools: createRunTools({ companyOf, registry: deps.console.skills.registry }),
+        };
   const engine: RunEngineDeps = {
     persistence: deps.persistence,
     llm: deps.llm,
     // With accounts, each run uses its company's own provider key (see createByokResolver).
-    ...(deps.console === undefined
+    ...(deps.console === undefined || companyOf === undefined
       ? {}
       : {
           resolveLlm: createByokResolver({
-            persistence: deps.persistence,
             store: deps.console.store,
             ...(deps.console.secrets === undefined ? {} : { secrets: deps.console.secrets }),
             platform: deps.llm,
+            companyOf,
           }),
         }),
-    skills: noSkills,
+    ...(skills ?? { skills: noSkills }),
     events,
     configurations,
     clock: deps.clock,

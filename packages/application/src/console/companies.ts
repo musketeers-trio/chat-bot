@@ -10,13 +10,13 @@ import type {
 } from "@chatbot/ports";
 
 import { invalid, notFound, ownCompany, reachableCompany, requireSuper } from "./guards";
+import { isKnownProvider, providerCatalog } from "./providers";
 import type { Actor, ConsoleDeps, Outcome } from "./types";
 
 const MAX_REASON = 300;
 const MAX_LABEL = 60;
 const MAX_EXTRA = 1_000;
 const MAX_MODEL = 80;
-const PROVIDERS: readonly ProviderName[] = ["openai", "anthropic", "google"];
 const LOG_LIMIT = 60;
 
 const clamp = (limits: Limits, cap: Limits): Limits => ({
@@ -262,7 +262,9 @@ export async function saveByok(
   const company = await ownApproved(deps, actor);
   if (!company.ok) return company;
   const secret = input.secret.trim();
-  if (!PROVIDERS.includes(input.provider)) return err(invalid("Unknown provider", "provider"));
+  if (!isKnownProvider(await providerCatalog(deps), input.provider)) {
+    return err(invalid("Unknown provider", "provider"));
+  }
   if (input.model.length === 0 || input.model.length > MAX_MODEL)
     return err(invalid("The model is not valid", "model"));
   if (secret.length < 8 || secret.length > 400)
@@ -366,4 +368,96 @@ export async function readByokSecret(
   if (deps.secrets === undefined) return undefined;
   const sealed = await deps.store.getByokSecret(companyId);
   return sealed === undefined ? undefined : deps.secrets.open(sealed, companyId);
+}
+
+/** What `testByok` answers: whether a tiny real call to the provider worked. Never the key. */
+export interface ByokTestReport {
+  readonly ok: boolean;
+  readonly provider: ProviderName;
+  readonly model: string;
+  readonly durationMs: number;
+  readonly error?: { readonly code: string; readonly message: string };
+}
+
+/**
+ * Checks that a provider key, its model and the provider answer together, with one small real
+ * call. Without `candidate` it tests what the company has connected; with one it tests that
+ * (provider, model and key) **without saving it**, so a key can be checked before it is stored.
+ * A failing provider is a report with `ok: false`, not an error: the answer is the point.
+ */
+export async function testByok(
+  deps: ConsoleDeps,
+  actor: Actor,
+  candidate?: { readonly provider: string; readonly model: string; readonly secret: string },
+): Outcome<ByokTestReport> {
+  const company = await ownApproved(deps, actor);
+  if (!company.ok) return company;
+  if (deps.probe === undefined) {
+    return err(
+      domainError(
+        "INTERNAL_ERROR",
+        "The connection test is not configured on the server",
+        "platform",
+      ),
+    );
+  }
+  const catalog = await providerCatalog(deps);
+
+  let provider: ProviderName;
+  let model: string;
+  let apiKey: string;
+  if (candidate === undefined) {
+    const stored = company.value.byok;
+    if (stored === null) return err(invalid("No provider is connected", "provider"));
+    let secret: string | undefined;
+    try {
+      secret = await readByokSecret(deps, company.value.id);
+    } catch {
+      return err(
+        domainError("INTERNAL_ERROR", "The stored provider key could not be opened", "platform"),
+      );
+    }
+    if (secret === undefined) {
+      return err(invalid("The provider key is not stored: send it again", "secret"));
+    }
+    ({ provider, model } = stored);
+    apiKey = secret;
+  } else {
+    if (!isKnownProvider(catalog, candidate.provider)) {
+      return err(invalid("Unknown provider", "provider"));
+    }
+    if (candidate.model.length === 0 || candidate.model.length > MAX_MODEL) {
+      return err(invalid("The model is not valid", "model"));
+    }
+    const secret = candidate.secret.trim();
+    if (secret.length < 8 || secret.length > 400)
+      return err(invalid("The key is not valid", "secret"));
+    ({ provider, model } = { provider: candidate.provider, model: candidate.model });
+    apiKey = secret;
+  }
+
+  if (catalog.find((p) => p.provider === provider)?.supported !== true) {
+    return ok({
+      ok: false,
+      provider,
+      model,
+      durationMs: 0,
+      error: {
+        code: "LLM_NOT_CONFIGURED",
+        message: `The ${provider} provider is not supported yet, so it was not called`,
+      },
+    });
+  }
+  const result = await deps.probe.probe({ provider, model, apiKey });
+  return ok(
+    result.ok
+      ? { ok: true, provider, model, durationMs: result.durationMs }
+      : {
+          ok: false,
+          provider,
+          model,
+          durationMs: result.durationMs,
+          error: { code: result.code, message: result.message },
+        },
+  );
 }

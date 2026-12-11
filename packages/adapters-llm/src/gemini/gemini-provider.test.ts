@@ -145,7 +145,12 @@ describe("GeminiProvider", () => {
           role: "model",
           parts: [
             { text: "Checking." },
-            { functionCall: { name: "crm__lookup", args: { id: 7 } } },
+            // The model's own signature is not kept (yet), so the documented placeholder is sent
+            // on the first call of the turn: without one the API refuses the next request.
+            {
+              functionCall: { name: "crm__lookup", args: { id: 7 } },
+              thoughtSignature: "skip_thought_signature_validator",
+            },
           ],
         },
         {
@@ -162,7 +167,9 @@ describe("GeminiProvider", () => {
             {
               name: "crm__lookup",
               description: "Find",
-              parameters: { type: "object", properties: {} },
+              // JSON Schema as it is: the older `parameters` field rejects `additionalProperties`
+              // and `["string","null"]`, which every skill schema uses.
+              parametersJsonSchema: { type: "object", properties: {} },
             },
           ],
         },
