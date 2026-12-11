@@ -42,3 +42,11 @@ export interface ToolError {
   readonly message: string;
   readonly details?: JsonObject;
 }
+
+/**
+ * What the model is told when it asks for a skill that does not exist or is not offered to it.
+ * Fixed text, so the answer is the same wherever the check happens.
+ */
+export function missingSkillMessage(name: string): string {
+  return `The skill "${name}" is not available. Do not guess another name or work around it: tell the person that this action is not available and what is missing.`;
+}

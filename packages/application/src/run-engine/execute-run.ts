@@ -6,6 +6,7 @@ import {
   domainError,
   evaluateStopCondition,
   isTerminalStatus,
+  missingSkillMessage,
   stepIdempotencyKey,
   totalTokens,
   type DomainError,
@@ -27,6 +28,7 @@ import type { LlmFailure, LlmProvider, Logger, RunJob, Span } from "@chatbot/por
 
 import { buildContext } from "../services/context-window";
 import type { RunEngineDeps } from "./deps";
+import { withPlatformRules } from "./platform-rules";
 import { emitTerminalEvents } from "./terminal";
 
 export type RunOutcome =
@@ -134,7 +136,7 @@ export async function executeRun(deps: RunEngineDeps, job: RunJob): Promise<RunO
     const ctx: Ctx = {
       ...base,
       llm,
-      config: runConfig,
+      config: { ...runConfig, systemPrompt: withPlatformRules(runConfig.systemPrompt) },
       limits: capLimits(runConfig.limits ?? {}, deps.limits),
     };
     log.info("run.started", { resumed: run.startedAt !== undefined });
@@ -484,10 +486,7 @@ async function runTools(ctx: Ctx, step: Step): Promise<RunOutcome | undefined> {
     let outcome: ToolOutcome | undefined;
     let approved = false;
     if (definition === undefined) {
-      outcome = toolError(
-        "skill.error.not_allowed",
-        `The skill ${call.skill} is not allowed for this bot`,
-      );
+      outcome = toolError("skill.error.not_allowed", missingSkillMessage(call.skill));
     } else if (definition.requiresApproval === true) {
       const gate = await approvalGate(ctx, step.index, call);
       if (gate.kind === "waiting") return gate.outcome;

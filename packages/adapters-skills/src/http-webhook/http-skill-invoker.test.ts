@@ -3,6 +3,7 @@ import type {
   EgressRequest,
   EgressResult,
   SkillInvocation,
+  SkillInvocationResult,
   WebhookSigner,
 } from "@chatbot/ports";
 import { FakeClock } from "@chatbot/ports/testing";
@@ -38,6 +39,9 @@ const respond = (status: number, body: string, truncated = false): EgressResult 
   body,
   truncated,
 });
+
+const messageOf = (result: SkillInvocationResult): string =>
+  result.outcome.ok ? "" : result.outcome.error.message;
 
 const invocation = (over: Partial<SkillInvocation> = {}): SkillInvocation => ({
   url: "https://sos.example.com/hooks/crear",
@@ -149,15 +153,65 @@ describe("HttpSkillInvoker: the answer", () => {
   });
 
   it("names a 4xx answer and does not retry it, even when idempotent", async () => {
-    const { egress, invoker } = setup([respond(422, '{"error":"address unknown"}')]);
+    const { egress, invoker } = setup([respond(400, '{"error":"address unknown"}')]);
     const result = await invoker.invoke(invocation({ idempotent: true }));
     expect(egress.requests).toHaveLength(1);
     expect(result.outcome).toMatchObject({
       ok: false,
       error: {
         code: "skill.error.http",
-        details: { reason: "client_error", status: 422, body: '{"error":"address unknown"}' },
+        details: { reason: "client_error", status: 400, body: '{"error":"address unknown"}' },
       },
+    });
+  });
+
+  it("names a 403 as a missing permission, with the company's answer as data, and does not retry it", async () => {
+    const { egress, invoker } = setup([respond(403, '{"message":"This action is unauthorized."}')]);
+    const result = await invoker.invoke(invocation({ idempotent: true }));
+    expect(egress.requests).toHaveLength(1);
+    expect(result.status).toBe(403);
+    expect(result.outcome).toMatchObject({
+      ok: false,
+      error: {
+        code: "skill.error.forbidden",
+        details: {
+          reason: "forbidden",
+          status: 403,
+          body: '{"message":"This action is unauthorized."}',
+        },
+      },
+    });
+    expect(messageOf(result)).toContain("not allowed");
+  });
+
+  it.each([404, 409, 422])(
+    "names a %i as something the company's system needs that is missing, and does not retry it",
+    async (status) => {
+      const body = '{"error":"property 77 does not exist"}';
+      const { egress, invoker } = setup([respond(status, body)]);
+      const result = await invoker.invoke(invocation({ idempotent: true }));
+      expect(egress.requests).toHaveLength(1);
+      expect(result.outcome).toMatchObject({
+        ok: false,
+        error: {
+          code: "skill.error.precondition",
+          details: { reason: "precondition", status, body },
+        },
+      });
+      expect(messageOf(result)).toContain("missing");
+    },
+  );
+
+  it("names a 403 and a 404 the same way on an http skill", async () => {
+    const forbidden = setup([respond(403, "no")]);
+    expect((await forbidden.invoker.invoke(http())).outcome).toMatchObject({
+      ok: false,
+      error: { code: "skill.error.forbidden" },
+    });
+    const missing = setup([respond(404, "no")]);
+    expect((await missing.invoker.invoke(http())).outcome).toMatchObject({
+      ok: false,
+      error: { code: "skill.error.precondition" },
     });
   });
 
