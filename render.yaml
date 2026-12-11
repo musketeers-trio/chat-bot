@@ -33,3 +33,7 @@ services:
         sync: false
       - key: CORS_ORIGINS
         sync: false
+      # 32 random bytes, base64 (openssl rand -base64 32). Encrypts the companies' provider keys in
+      # the database. Keep a backup: without it the saved keys cannot be recovered.
+      - key: SECRETS_KEK
+        sync: false

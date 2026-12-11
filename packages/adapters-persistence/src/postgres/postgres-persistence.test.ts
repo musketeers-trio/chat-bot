@@ -1,9 +1,14 @@
 import { PGlite } from "@electric-sql/pglite";
-import { consoleStoreContract, persistenceContract } from "@chatbot/ports/testing";
+import {
+  consoleStoreContract,
+  persistenceContract,
+  skillRegistryContract,
+} from "@chatbot/ports/testing";
 import { describe, expect, it } from "vitest";
 
 import { runMigrations } from "./migrate";
 import { PostgresConsoleStore } from "./postgres-console-store";
+import { PostgresSkillRegistry } from "./postgres-skill-registry";
 import { PostgresPersistence } from "./postgres-persistence";
 import type { SqlClient, SqlPool } from "./sql";
 
@@ -41,6 +46,17 @@ consoleStoreContract("PostgresConsoleStore (PGlite)", async () => {
   return { store: new PostgresConsoleStore(pool), close: () => db.close() };
 });
 
+skillRegistryContract("PostgresSkillRegistry (PGlite)", async () => {
+  const db = new PGlite();
+  const pool = pglitePool(db);
+  await runMigrations(pool);
+  return {
+    registry: new PostgresSkillRegistry(pool),
+    store: new PostgresConsoleStore(pool),
+    close: () => db.close(),
+  };
+});
+
 describe("migrations", () => {
   it("are idempotent: running them twice applies each once", async () => {
     const db = new PGlite();
@@ -60,7 +76,14 @@ describe("migrations", () => {
        where table_schema = 'public' and table_name <> 'schema_migrations'`,
     );
     // Platform-level console tables (migration 0002) are not tenant rows: they have no tenant_id.
-    const platformTables = ["activity_log", "api_keys", "companies", "user_settings", "users"];
+    const platformTables = [
+      "activity_log",
+      "api_keys",
+      "companies",
+      "skills",
+      "user_settings",
+      "users",
+    ];
     expect(tables.rows.map((t) => t.table_name).sort()).toEqual(
       ["conversations", "items", "runs", "steps", ...platformTables].sort(),
     );

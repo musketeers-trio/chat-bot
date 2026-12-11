@@ -107,7 +107,15 @@ export function registerConsoleRoutes(
     return result.value;
   };
 
+  /** Console routes belong to the console's own key. A company key reaching them is out of scope: 404. */
+  const consoleOnly = (request: FastifyRequest): void => {
+    if (request.companyId !== "") {
+      throw new ApiError(domainError("RESOURCE_NOT_FOUND", "Route not found", "tenant"));
+    }
+  };
+
   const actorOf = async (request: FastifyRequest): Promise<Actor> => {
+    consoleOnly(request);
     const id = request.headers["x-user-id"];
     const user =
       typeof id === "string" && UUID.test(id) ? await deps.store.findUserById(id) : undefined;
@@ -151,6 +159,7 @@ export function registerConsoleRoutes(
   };
 
   app.post(`${PREFIX}/auth/register`, async (request, reply) => {
+    consoleOnly(request);
     const b = bodyOf(request);
     const account = unwrap(
       await registerCompany(deps, {
@@ -167,6 +176,7 @@ export function registerConsoleRoutes(
   });
 
   app.post(`${PREFIX}/auth/login`, async (request) => {
+    consoleOnly(request);
     const b = bodyOf(request);
     const email = text(b.email).trim().toLowerCase();
     if (throttled(email)) {

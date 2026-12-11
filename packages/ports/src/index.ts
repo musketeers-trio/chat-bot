@@ -1,3 +1,4 @@
+export * from "./egress";
 export * from "./events";
 export * from "./llm";
 export * from "./observability";

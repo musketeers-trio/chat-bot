@@ -14,6 +14,7 @@ export class InMemoryConsoleStore implements ConsoleStore {
   private readonly keys = new Map<string, ApiKeyRecord>();
   private readonly log: LogRecord[] = [];
   private readonly settings = new Map<string, Record<string, unknown>>();
+  private readonly byokSecrets = new Map<string, string>();
 
   private emailTaken(email: string): boolean {
     const wanted = email.toLowerCase();
@@ -95,6 +96,16 @@ export class InMemoryConsoleStore implements ConsoleStore {
 
   listLog(limit: number): Promise<readonly LogRecord[]> {
     return Promise.resolve([...this.log].sort((a, b) => b.at - a.at).slice(0, limit));
+  }
+
+  getByokSecret(companyId: string): Promise<string | undefined> {
+    return Promise.resolve(this.byokSecrets.get(companyId));
+  }
+
+  saveByokSecret(companyId: string, sealed: string | null): Promise<void> {
+    if (sealed === null) this.byokSecrets.delete(companyId);
+    else this.byokSecrets.set(companyId, sealed);
+    return Promise.resolve();
   }
 
   getSettings(userId: string): Promise<Record<string, unknown> | undefined> {

@@ -1,4 +1,13 @@
-import type { CallId, Fault, JsonObject, JsonValue, Usage } from "@chatbot/domain";
+import type {
+  CallId,
+  DomainError,
+  Fault,
+  JsonObject,
+  JsonValue,
+  Result,
+  Run,
+  Usage,
+} from "@chatbot/domain";
 
 export interface ModelCapabilities {
   readonly contextWindowTokens: number;
@@ -77,3 +86,16 @@ export interface LlmProvider {
   /** Credentials arrive per call (F2), never as constructor state. */
   stream(request: LlmRequest): AsyncIterable<LlmStreamPart>;
 }
+
+/** The model provider (and optionally the model) one run must use. */
+export interface RunLlmChoice {
+  readonly llm: LlmProvider;
+  /** Overrides the bot version's model, for example the one the company chose. */
+  readonly model?: string;
+}
+
+/**
+ * Chooses the provider for a run, typically from the company's own key (BYOK). An error becomes
+ * the run's failure, so a company with nothing configured gets a clear message, not a crash.
+ */
+export type RunLlmResolver = (run: Run) => Promise<Result<RunLlmChoice, DomainError>>;

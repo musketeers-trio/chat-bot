@@ -13,6 +13,8 @@ export interface WorkerConfig {
     | { readonly provider: "gemini"; readonly apiKey: string; readonly model: string };
   /** MVP: the one bot every conversation uses. F6 replaces this with versioned bots. */
   readonly systemPrompt: string;
+  /** 32 random bytes, base64: opens the companies' stored provider keys. Same value as the API's. */
+  readonly secretsKek?: string;
 }
 
 export type ConfigResult =
@@ -59,6 +61,10 @@ export function loadConfig(env: Env): ConfigResult {
   if (provider === "gemini" && geminiKey === "") {
     errors.push("GEMINI_API_KEY is required when LLM_PROVIDER is gemini");
   }
+  const secretsKek = env["SECRETS_KEK"] ?? "";
+  if (secretsKek !== "" && Buffer.from(secretsKek, "base64").length !== 32) {
+    errors.push("SECRETS_KEK must be 32 random bytes, base64 encoded");
+  }
   const otelServiceName = env["OTEL_SERVICE_NAME"] ?? "chatbot-worker";
 
   const rawConcurrency = env["WORKER_CONCURRENCY"] ?? "1";
@@ -89,6 +95,7 @@ export function loadConfig(env: Env): ConfigResult {
       systemPrompt:
         env["BOT_SYSTEM_PROMPT"] ??
         "You are a helpful assistant. Answer briefly and in the user's language.",
+      ...(secretsKek === "" ? {} : { secretsKek }),
     },
   };
 }

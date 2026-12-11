@@ -1,4 +1,4 @@
-import { err, ok, type DomainError, type Result } from "@chatbot/domain";
+import { domainError, err, ok, type DomainError, type Result } from "@chatbot/domain";
 import type {
   ApiKeyRecord,
   ByokSummary,
@@ -250,9 +250,9 @@ export async function saveRules(
 }
 
 /**
- * Records which provider the company uses and the last four characters of its key. The key
- * itself is not kept here: storing it needs the key vault (F2), so the model call still uses
- * the platform's configured key until then.
+ * Records which provider the company uses and keeps its key, encrypted (AES-256-GCM, bound to the
+ * company), in the database. Only the last four characters and the provider are ever shown back.
+ * Without a configured secrets key the request is refused: the key is never stored in the clear.
  */
 export async function saveByok(
   deps: ConsoleDeps,
@@ -267,12 +267,19 @@ export async function saveByok(
     return err(invalid("The model is not valid", "model"));
   if (secret.length < 8 || secret.length > 400)
     return err(invalid("The key is not valid", "secret"));
+  if (deps.secrets === undefined) {
+    return err(
+      domainError("INTERNAL_ERROR", "Secret storage is not configured on the server", "platform"),
+    );
+  }
   const byok: ByokSummary = {
     provider: input.provider,
     model: input.model,
     last4: secret.slice(-4),
     updatedAt: deps.clock.now(),
   };
+  // The key first: if the summary then fails, the company just keeps showing its old provider.
+  await deps.store.saveByokSecret(company.value.id, deps.secrets.seal(secret, company.value.id));
   const next: CompanyRecord = { ...company.value, byok };
   await deps.store.saveCompany(next);
   await note(deps, `${company.value.name} conectó su proveedor de IA`);
@@ -283,6 +290,7 @@ export async function removeByok(deps: ConsoleDeps, actor: Actor): Outcome<Compa
   const company = await ownCompany(deps.store, actor);
   if (!company.ok) return company;
   const next: CompanyRecord = { ...company.value, byok: null };
+  await deps.store.saveByokSecret(company.value.id, null);
   await deps.store.saveCompany(next);
   await note(deps, `${company.value.name} quitó su proveedor de IA`);
   return ok(next);
@@ -345,4 +353,17 @@ export async function revokeKey(
   const who = actor.role === "super" ? "Revocaste" : `${company.value.name} revocó`;
   await note(deps, `${who} la key "${key.label}" de ${company.value.name}`);
   return ok(next);
+}
+
+/**
+ * The company's provider key in the clear, for the one call that needs it. Never exposed over
+ * HTTP and never logged. `undefined` when the company has none or secret storage is off.
+ */
+export async function readByokSecret(
+  deps: ConsoleDeps,
+  companyId: string,
+): Promise<string | undefined> {
+  if (deps.secrets === undefined) return undefined;
+  const sealed = await deps.store.getByokSecret(companyId);
+  return sealed === undefined ? undefined : deps.secrets.open(sealed, companyId);
 }

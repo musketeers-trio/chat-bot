@@ -8,6 +8,7 @@ import type {
   Meter,
   Persistence,
   RunConfigurationSource,
+  RunLlmResolver,
   SkillExecutor,
   Tracer,
 } from "@chatbot/ports";
@@ -15,7 +16,10 @@ import type {
 /** Everything the run engine needs, passed in. No singletons, no framework. */
 export interface RunEngineDeps {
   readonly persistence: Persistence;
+  /** Serves every run unless `resolveLlm` picks another provider for that run. */
   readonly llm: LlmProvider;
+  /** Per-run provider choice (the company's own key). Without it `llm` is always used. */
+  readonly resolveLlm?: RunLlmResolver;
   readonly skills: SkillExecutor;
   readonly events: EventBus;
   readonly configurations: RunConfigurationSource;

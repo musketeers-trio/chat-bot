@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 
 import {
+  asTenantId,
   domainError,
   isTerminalStatus,
   type BotVersionId,
@@ -45,6 +46,10 @@ export interface ApiDeps {
 declare module "fastify" {
   interface FastifyRequest {
     requestId: string;
+    /** The tenant this request works in: the MVP tenant for the console, the company's own for a company key. */
+    tenantId: TenantId;
+    /** Set when the request was made with a company API key; empty for the console's shared key. */
+    companyId: string;
   }
 }
 
@@ -88,8 +93,30 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
   });
 
   app.decorateRequest("requestId", "");
+  app.decorateRequest("tenantId", "" as TenantId);
+  app.decorateRequest("companyId", "");
 
-  app.addHook("onRequest", (request, reply, done) => {
+  /**
+   * Who is calling. The console's server sends the shared key (and names the person with
+   * X-User-Id). A company calls with its own `mk_live_` key: it works only while the key is not
+   * revoked and the company is approved, and it only reaches that company's own data.
+   */
+  const authenticate = async (
+    token: string,
+  ): Promise<{ tenantId: TenantId; companyId: string } | undefined> => {
+    // Compare digests so the check takes the same time for any wrong key.
+    if (timingSafeEqual(digest(token), expected)) {
+      return { tenantId: config.tenantId, companyId: "" };
+    }
+    if (!token.startsWith("mk_live_") || deps.console === undefined) return undefined;
+    const key = await deps.console.store.findKeyByHash(deps.console.minter.hash(token));
+    if (key === undefined || key.revokedAt !== undefined) return undefined;
+    const company = await deps.console.store.getCompany(key.companyId);
+    if (company?.status !== "approved") return undefined;
+    return { tenantId: asTenantId(company.id), companyId: company.id };
+  };
+
+  app.addHook("onRequest", async (request, reply) => {
     const sent = request.headers["x-request-id"];
     request.requestId = typeof sent === "string" && REQUEST_ID.test(sent) ? sent : deps.ids.next();
     void reply.header("X-Request-Id", request.requestId);
@@ -102,31 +129,27 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
         .header("Access-Control-Expose-Headers", "X-Request-Id");
     }
     if (request.method === "OPTIONS") {
-      void reply
+      return reply
         .header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
         .header("Access-Control-Allow-Headers", ALLOWED_HEADERS)
         .header("Access-Control-Max-Age", "600")
         .code(204)
         .send();
-      return;
     }
 
-    if (request.url.split("?")[0] === `${PREFIX}/health`) {
-      done();
-      return;
-    }
+    if (request.url.split("?")[0] === `${PREFIX}/health`) return;
     const header = request.headers.authorization ?? "";
     const token = header.startsWith("Bearer ") ? header.slice(7) : "";
-    // Compare digests so the check takes the same time for any wrong key.
-    if (!timingSafeEqual(digest(token), expected)) {
-      void reply
+    const who = await authenticate(token);
+    if (who === undefined) {
+      return reply
         .code(401)
         .send(
           failure(request, domainError("UNAUTHENTICATED", "Missing or invalid API key", "tenant")),
         );
-      return;
     }
-    done();
+    request.tenantId = who.tenantId;
+    request.companyId = who.companyId;
   });
 
   app.setNotFoundHandler((request, reply) => {
@@ -177,6 +200,13 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
    */
   const callerOf = async (request: FastifyRequest): Promise<string | undefined> => {
     const sent = request.headers["x-user-id"];
+    if (request.companyId !== "") {
+      // A company API key stands for the company itself, never for a console user.
+      if (sent !== undefined) {
+        throw new ApiError(domainError("UNAUTHENTICATED", "Missing or invalid API key", "tenant"));
+      }
+      return undefined;
+    }
     if (sent === undefined) return undefined;
     const user =
       typeof sent === "string" && UUID.test(sent) && deps.console !== undefined
@@ -191,7 +221,7 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
   /** A thread that has an owner is invisible (404) to everyone else, and to anonymous callers. */
   const ownedConversation = async (request: FastifyRequest, id: string) => {
     const caller = await callerOf(request);
-    const conversation = await deps.persistence.withTenant(config.tenantId, (r) =>
+    const conversation = await deps.persistence.withTenant(request.tenantId, (r) =>
       r.conversations.get(id as never),
     );
     if (conversation === undefined) throw notFound("Conversation");
@@ -203,7 +233,7 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
 
   /** Same rule for a run, through the thread it belongs to. */
   const ownedRun = async (request: FastifyRequest, id: string) => {
-    const run = await deps.persistence.withTenant(config.tenantId, (r) => r.runs.get(id as never));
+    const run = await deps.persistence.withTenant(request.tenantId, (r) => r.runs.get(id as never));
     if (run === undefined) throw notFound("Run");
     try {
       await ownedConversation(request, run.conversationId);
@@ -223,7 +253,7 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
     const userId = await callerOf(request);
     const conversation = unwrap(
       await startConversation(deps, {
-        tenantId: config.tenantId,
+        tenantId: request.tenantId,
         botVersionId: config.botVersionId,
         ...(userId === undefined ? {} : { userId }),
       }),
@@ -238,11 +268,13 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
   });
 
   app.get(`${PREFIX}/conversations`, async (request) => {
+    // The list is per console user. With a company key keep the id you got when you created it.
+    if (request.companyId !== "") throw notFound("Conversation list");
     const userId = await callerOf(request);
     if (userId === undefined) {
       throw new ApiError(domainError("UNAUTHENTICATED", "Sign in to continue", "tenant"));
     }
-    const list = await deps.persistence.withTenant(config.tenantId, (r) =>
+    const list = await deps.persistence.withTenant(request.tenantId, (r) =>
       r.conversations.listByUser(userId),
     );
     return envelope(
@@ -271,7 +303,7 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
         ),
       );
     }
-    await deps.persistence.withTenant(config.tenantId, (r) =>
+    await deps.persistence.withTenant(request.tenantId, (r) =>
       r.conversations.rename(conversation.id, title.trim()),
     );
     return envelope(request, { id: conversation.id, title: title.trim() });
@@ -280,7 +312,7 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
   // Permanent: the owner asked for it. A run still in progress for the thread ends in an error.
   app.delete(`${PREFIX}/conversations/:id`, async (request) => {
     const conversation = await ownedConversation(request, idParam(request, "Conversation"));
-    await deps.persistence.withTenant(config.tenantId, (r) =>
+    await deps.persistence.withTenant(request.tenantId, (r) =>
       r.conversations.delete(conversation.id),
     );
     return envelope(request, { id: conversation.id, deleted: true });
@@ -288,7 +320,7 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
 
   app.get(`${PREFIX}/conversations/:id/messages`, async (request) => {
     const conversation = await ownedConversation(request, idParam(request, "Conversation"));
-    const items = await deps.persistence.withTenant(config.tenantId, (r) =>
+    const items = await deps.persistence.withTenant(request.tenantId, (r) =>
       r.items.list(conversation.id),
     );
     return envelope(
@@ -314,7 +346,7 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
     }
     const accepted = unwrap(
       await handleMessage(deps, {
-        tenantId: config.tenantId,
+        tenantId: request.tenantId,
         conversationId: id as never,
         text,
       }),
@@ -338,13 +370,13 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
   app.post(`${PREFIX}/runs/:id/cancel`, async (request) => {
     const id = idParam(request, "Run");
     await ownedRun(request, id);
-    const run = unwrap(await cancelRun(deps, { tenantId: config.tenantId, runId: id as never }));
+    const run = unwrap(await cancelRun(deps, { tenantId: request.tenantId, runId: id as never }));
     return envelope(request, toPublicRun(run));
   });
 
   app.get(`${PREFIX}/runs/:id/events`, async (request, reply) => {
     const run = await ownedRun(request, idParam(request, "Run"));
-    const ref = { tenantId: config.tenantId, runId: run.id };
+    const ref = { tenantId: request.tenantId, runId: run.id };
     const afterId = lastEventId(request);
 
     // Nothing to replay and nothing coming: there is no stream for this run.

@@ -107,4 +107,21 @@ describe("api config", () => {
     expect(missing.ok).toBe(false);
     expect(loadConfig({ ...valid, RUN_MODE: "both" }).ok).toBe(false);
   });
+
+  it("accepts a 32-byte base64 SECRETS_KEK, rejects any other, and never echoes it", () => {
+    const good = "q".repeat(43) + "=";
+    expect(loadConfig({ ...valid, SECRETS_KEK: good })).toMatchObject({
+      ok: true,
+      value: { secretsKek: good },
+    });
+    expect(loadConfig(valid)).toMatchObject({ ok: true });
+    const none = loadConfig(valid);
+    expect(none.ok && none.value.secretsKek).toBeUndefined();
+    const bad = loadConfig({ ...valid, SECRETS_KEK: "too-short" });
+    expect(bad).toMatchObject({
+      ok: false,
+      errors: ["SECRETS_KEK must be 32 random bytes, base64 encoded"],
+    });
+    expect(JSON.stringify(bad)).not.toContain("too-short");
+  });
 });

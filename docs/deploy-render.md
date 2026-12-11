@@ -39,18 +39,19 @@ Do **not** pick "Background Worker", "Private Service", "Postgres" or "Key Value
 
 Environment variables:
 
-| Variable                 | Value                                                                             |
-| ------------------------ | --------------------------------------------------------------------------------- |
-| `NODE_VERSION`           | `22.16.0`                                                                         |
-| `NODE_ENV`               | `production`                                                                      |
-| `RUN_MODE`               | `standalone`                                                                      |
-| `LLM_PROVIDER`           | `gemini`                                                                          |
-| `GEMINI_API_KEY`         | your Gemini key                                                                   |
-| `GEMINI_MODEL`           | `gemini-2.5-flash`                                                                |
-| `DATABASE_URL`           | Neon direct URL                                                                   |
-| `DATABASE_MIGRATION_URL` | the same Neon URL                                                                 |
-| `API_KEY`                | a new secret for production, at least 24 characters (`openssl rand -hex 24`)      |
-| `CORS_ORIGINS`           | your Vercel origin, for example `https://your-app.vercel.app` (no trailing slash) |
+| Variable                 | Value                                                                                                                                                         |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NODE_VERSION`           | `22.16.0`                                                                                                                                                     |
+| `NODE_ENV`               | `production`                                                                                                                                                  |
+| `RUN_MODE`               | `standalone`                                                                                                                                                  |
+| `LLM_PROVIDER`           | `gemini`                                                                                                                                                      |
+| `GEMINI_API_KEY`         | your Gemini key                                                                                                                                               |
+| `GEMINI_MODEL`           | `gemini-2.5-flash`                                                                                                                                            |
+| `DATABASE_URL`           | Neon direct URL                                                                                                                                               |
+| `DATABASE_MIGRATION_URL` | the same Neon URL                                                                                                                                             |
+| `API_KEY`                | a new secret for production, at least 24 characters (`openssl rand -hex 24`)                                                                                  |
+| `SECRETS_KEK`            | 32 random bytes, base64 (`openssl rand -base64 32`). Encrypts the companies' provider keys. **Keep a backup**: without it the saved keys cannot be recovered. |
+| `CORS_ORIGINS`           | your Vercel origin, for example `https://your-app.vercel.app` (no trailing slash)                                                                             |
 
 `PORT` is set by Render. The start command applies pending migrations on every start.
 

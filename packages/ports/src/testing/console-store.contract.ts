@@ -126,6 +126,23 @@ export function consoleStoreContract(
       expect(await store.listUsers()).toHaveLength(2);
     });
 
+    it("keeps the sealed provider key apart from the company, and removes it on request", async () => {
+      const store = await open();
+      await store.createCompanyAccount(company(), user());
+      expect(await store.getByokSecret(company().id)).toBeUndefined();
+      await store.saveByokSecret(company().id, "v1.sealed-blob");
+      expect(await store.getByokSecret(company().id)).toBe("v1.sealed-blob");
+      // Saving the company again never touches (or exposes) the key.
+      await store.saveCompany(company({ status: "approved" }));
+      expect(await store.getByokSecret(company().id)).toBe("v1.sealed-blob");
+      expect(JSON.stringify(await store.getCompany(company().id))).not.toContain("sealed-blob");
+      await store.saveByokSecret(company().id, "v1.second");
+      expect(await store.getByokSecret(company().id)).toBe("v1.second");
+      await store.saveByokSecret(company().id, null);
+      expect(await store.getByokSecret(company().id)).toBeUndefined();
+      expect(await store.getByokSecret("00000000-0000-4000-8000-0000000000ff")).toBeUndefined();
+    });
+
     it("returns undefined for unknown users, companies and keys", async () => {
       const store = await open();
       expect(await store.findUserByEmail("nobody@x.co")).toBeUndefined();
