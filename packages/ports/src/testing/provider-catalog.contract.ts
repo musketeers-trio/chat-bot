@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { ProviderCatalog } from "../console";
+import { DEFAULT_PROVIDER_CATALOG, type ProviderCatalog } from "../console";
 
 export interface ProviderCatalogHarness {
   readonly catalog: ProviderCatalog;
@@ -23,27 +23,20 @@ export function providerCatalogContract(
     it("lists the providers in display order, each with its own models in order", async () => {
       const list = await (await open()).list();
       expect(list.map((p) => p.provider)).toEqual(["anthropic", "google", "openai"]);
-      const google = list.find((p) => p.provider === "google");
-      expect(google).toEqual({
-        provider: "google",
-        label: "Google",
-        supported: true,
-        models: [
-          "gemini-2.5-flash",
-          "gemini-3.5-flash",
-          "gemini-3.8-flash",
-          "gemini-3.1-pro-preview",
-        ],
-      });
+      // A new database is the built-in catalog: the migrations and the code say the same thing.
+      expect(list).toEqual(DEFAULT_PROVIDER_CATALOG);
     });
 
-    it("keeps every provider's models apart", async () => {
+    it("keeps every provider's models apart and never removes a model", async () => {
       const list = await (await open()).list();
       expect(list.find((p) => p.provider === "openai")?.models).toEqual(["gpt-5", "gpt-5-mini"]);
-      expect(list.find((p) => p.provider === "anthropic")?.models).toEqual([
-        "claude-sonnet-5-5",
-        "claude-haiku-5-5",
-      ]);
+      const google = list.find((p) => p.provider === "google")?.models ?? [];
+      // The retired-for-new-accounts models are still listed: older accounts use them.
+      expect(google).toEqual(expect.arrayContaining(["gemini-2.5-flash", "gemini-2.5-pro"]));
+      expect(google.length).toBeGreaterThan(8);
+      expect(list.find((p) => p.provider === "anthropic")?.models).not.toContain(
+        "gemini-3.5-flash",
+      );
     });
 
     it("flags what can answer today", async () => {

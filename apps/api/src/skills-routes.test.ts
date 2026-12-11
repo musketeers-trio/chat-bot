@@ -9,6 +9,7 @@ import {
 import { HttpSkillInvoker } from "@chatbot/adapters-skills";
 import { createSuperUser, type ConsoleDeps } from "@chatbot/application";
 import { asBotVersionId, asTenantId } from "@chatbot/domain";
+import { DEFAULT_PROVIDER_CATALOG } from "@chatbot/ports";
 import {
   FakeClock,
   InMemoryConsoleStore,
@@ -45,6 +46,9 @@ const skillBody = {
   input_schema: schema,
 };
 
+const GOOGLE_MODELS = [
+  ...(DEFAULT_PROVIDER_CATALOG.find((p) => p.provider === "google")?.models ?? []),
+];
 const probed: { provider: string; model: string; apiKey: string }[] = [];
 let app: FastifyInstance | undefined;
 let server: Server | undefined;
@@ -85,6 +89,8 @@ async function setup() {
     secrets: new AesGcmSecretBox(Buffer.alloc(32, 7).toString("base64")),
     providers: new InMemoryProviderCatalog(),
     probe: {
+      listModels: () =>
+        Promise.resolve({ ok: true, models: ["gemini-3.5-flash", "gemini-3.4-flash"] }),
       probe: (input) => {
         probed.push(input);
         return Promise.resolve(
@@ -427,12 +433,7 @@ describe("provider key and model list over the API", () => {
             provider: "google",
             label: "Google",
             supported: true,
-            models: [
-              { id: "gemini-2.5-flash" },
-              { id: "gemini-3.5-flash" },
-              { id: "gemini-3.8-flash" },
-              { id: "gemini-3.1-pro-preview" },
-            ],
+            models: GOOGLE_MODELS.map((id) => ({ id })),
           },
         ]),
       );
@@ -454,12 +455,7 @@ describe("provider key and model list over the API", () => {
         provider: "google",
         label: "Google",
         supported: true,
-        models: [
-          { id: "gemini-2.5-flash" },
-          { id: "gemini-3.5-flash" },
-          { id: "gemini-3.8-flash" },
-          { id: "gemini-3.1-pro-preview" },
-        ],
+        models: GOOGLE_MODELS.map((id) => ({ id })),
       },
     ]);
     const bad = await call("GET", "/models?provider=nope", { token });
@@ -533,13 +529,11 @@ describe("provider key and model list over the API", () => {
     });
     expect(r.status).toBe(200);
     expect(r.json.data.provider).toBe("google");
-    const models = r.json.data.models as { id: string; available: boolean }[];
-    expect(models.map((m) => m.id)).toEqual([
-      "gemini-2.5-flash",
-      "gemini-3.5-flash",
-      "gemini-3.8-flash",
-      "gemini-3.1-pro-preview",
-    ]);
+    const all = r.json.data.models as { id: string; available: boolean | null; source: string }[];
+    // What only the provider lists comes after the catalog's models, untried.
+    expect(all.at(-1)).toEqual({ id: "gemini-3.4-flash", available: null, source: "provider" });
+    const models = all.filter((m) => m.source === "catalog");
+    expect(models.map((m) => m.id)).toEqual(GOOGLE_MODELS);
     expect(models.every((m) => m.available)).toBe(true);
     expect(probed.map((p) => p.model).sort()).toEqual(models.map((m) => m.id).sort());
     expect(r.body).not.toContain("PRIVATE");

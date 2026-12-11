@@ -140,15 +140,20 @@ export class GeminiProvider implements LlmProvider {
   }
 }
 
+const fail = (
+  code: LlmFailure["code"],
+  message: string,
+  fault: LlmFailure["fault"],
+  details?: JsonObject,
+): LlmFailure =>
+  details === undefined ? { code, message, fault } : { code, message, fault, details };
+
 const failure = (
   code: LlmFailure["code"],
   message: string,
   fault: LlmFailure["fault"],
   details?: JsonObject,
-): LlmStreamPart => ({
-  type: "error",
-  error: details === undefined ? { code, message, fault } : { code, message, fault, details },
-});
+): LlmStreamPart => ({ type: "error", error: fail(code, message, fault, details) });
 
 const MAX_PROVIDER_MESSAGE = 300;
 
@@ -181,21 +186,20 @@ function providerDetails(status: number, body: string, apiKey: string): JsonObje
  * The status decides the code and the sentence we write. What the provider said travels apart, as
  * `details`, cleaned (see `providerDetails`), never mixed into our own message.
  */
-async function httpFailure(
-  response: Response,
+export function geminiHttpFailure(
+  status: number,
+  text: string,
   model: string,
   apiKey: string,
-): Promise<LlmStreamPart> {
-  const status = response.status;
-  const text = await response.text().catch(() => "");
+): LlmFailure {
   const details = providerDetails(status, text, apiKey);
   if (status === 401 || status === 403) {
-    return failure("LLM_KEY_INVALID", "The model provider rejected the API key", "tenant", details);
+    return fail("LLM_KEY_INVALID", "The model provider rejected the API key", "tenant", details);
   }
   if (status === 404) {
     // Google answers 404 when this key's project cannot use the model (retired, or closed to new
     // users). It is the company's choice of model, so it is theirs to change, not an outage.
-    return failure(
+    return fail(
       "LLM_NOT_CONFIGURED",
       `The provider does not offer the model "${model}" to this key. Choose another model.`,
       "tenant",
@@ -203,7 +207,7 @@ async function httpFailure(
     );
   }
   if (status === 429) {
-    return failure(
+    return fail(
       "LLM_QUOTA_EXCEEDED",
       "The model provider quota or rate limit was reached",
       "tenant",
@@ -212,26 +216,25 @@ async function httpFailure(
   }
   if (status === 400) {
     if (/API key not valid|API_KEY_INVALID/i.test(text)) {
-      return failure(
-        "LLM_KEY_INVALID",
-        "The model provider rejected the API key",
-        "tenant",
-        details,
-      );
+      return fail("LLM_KEY_INVALID", "The model provider rejected the API key", "tenant", details);
     }
-    return failure(
-      "INTERNAL_ERROR",
-      "The model provider rejected the request",
-      "platform",
-      details,
-    );
+    return fail("INTERNAL_ERROR", "The model provider rejected the request", "platform", details);
   }
-  return failure(
+  return fail(
     "LLM_PROVIDER_UNAVAILABLE",
     `The model provider failed (HTTP ${String(status)})`,
     "platform",
     details,
   );
+}
+
+async function httpFailure(
+  response: Response,
+  model: string,
+  apiKey: string,
+): Promise<LlmStreamPart> {
+  const text = await response.text().catch(() => "");
+  return { type: "error", error: geminiHttpFailure(response.status, text, model, apiKey) };
 }
 
 function toBody(request: LlmRequest): Record<string, unknown> {

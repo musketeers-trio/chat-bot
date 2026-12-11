@@ -24,9 +24,7 @@ INSERT INTO llm_providers (provider, label, supported, position) VALUES
 INSERT INTO llm_models (provider, model_id, position) VALUES
   ('anthropic', 'claude-sonnet-5-5', 1),
   ('anthropic', 'claude-haiku-5-5',  2),
-  ('google',    'gemini-2.5-flash',        1),
-  ('google',    'gemini-3.5-flash',        2),
-  ('google',    'gemini-3.8-flash',        3),
-  ('google',    'gemini-3.1-pro-preview',  4),
+  ('google',    'gemini-2.5-flash',  1),
+  ('google',    'gemini-2.5-pro',    2),
   ('openai',    'gpt-5',             1),
   ('openai',    'gpt-5-mini',        2);

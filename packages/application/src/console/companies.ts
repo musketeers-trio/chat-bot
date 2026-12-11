@@ -480,13 +480,16 @@ export async function testByok(
 /** One model of a provider, and whether a tiny real call with the key worked. */
 export interface ModelAvailability {
   readonly id: string;
-  readonly available: boolean;
+  /** `null`: the provider lists it for this key but it was not tried (it is not in the catalog). */
+  readonly available: boolean | null;
+  /** `catalog`: ours, and tried. `provider`: only the provider's own list says so. */
+  readonly source: "catalog" | "provider";
   readonly error?: ByokTestReport["error"];
 }
 
 export interface ModelsReport {
   readonly provider: ProviderName;
-  /** In the catalog's order. */
+  /** The catalog's models first, in its order, then those only the provider listed. */
   readonly models: readonly ModelAvailability[];
 }
 
@@ -550,6 +553,7 @@ export async function checkByokModels(
       models.push({
         id,
         available: false,
+        source: "catalog",
         error: {
           code: "LLM_NOT_CONFIGURED",
           message: `The ${provider} provider is not supported yet, so it was not called`,
@@ -569,10 +573,11 @@ export async function checkByokModels(
       if (id === undefined) return;
       const result = await probe.probe({ provider, model: id, apiKey });
       results[at] = result.ok
-        ? { id, available: true }
+        ? { id, available: true, source: "catalog" }
         : {
             id,
             available: false,
+            source: "catalog",
             error: {
               code: result.code,
               message: result.message,
@@ -581,6 +586,19 @@ export async function checkByokModels(
           };
     }
   };
-  await Promise.all(Array.from({ length: Math.min(MODEL_CHECK_CONCURRENCY, ids.length) }, worker));
-  return ok({ provider, models: results });
+  const [listing] = await Promise.all([
+    probe.listModels({ provider, apiKey }),
+    ...Array.from({ length: Math.min(MODEL_CHECK_CONCURRENCY, ids.length) }, worker),
+  ]);
+  // What the provider lists for this key beyond our catalog. A guide only: it is not tried here.
+  const known = new Set(ids);
+  const extra: ModelAvailability[] = [];
+  if (listing.ok) {
+    for (const id of listing.models) {
+      if (known.has(id)) continue;
+      known.add(id);
+      extra.push({ id, available: null, source: "provider" });
+    }
+  }
+  return ok({ provider, models: [...results, ...extra] });
 }

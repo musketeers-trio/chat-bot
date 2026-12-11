@@ -29,13 +29,25 @@ export const DEFAULT_PROVIDER_CATALOG: readonly ProviderInfo[] = [
     provider: "anthropic",
     label: "Anthropic",
     supported: false,
-    models: ["claude-sonnet-5-5", "claude-haiku-5-5"],
+    models: ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5", "claude-fable-5-2"],
   },
   {
     provider: "google",
     label: "Google",
     supported: true,
-    models: ["gemini-2.5-flash", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.1-pro-preview"],
+    models: [
+      "gemini-3.5-flash",
+      "gemini-3.8-flash",
+      "gemini-3.7-flash",
+      "gemini-3.6-flash",
+      "gemini-3.5-flash-lite",
+      "gemini-3.1-pro-preview",
+      "gemini-3.1-flash-lite",
+      "gemini-3-flash-preview",
+      "gemini-2.5-flash",
+      "gemini-2.5-pro",
+      "gemini-2.5-flash-lite",
+    ],
   },
   { provider: "openai", label: "OpenAI", supported: false, models: ["gpt-5", "gpt-5-mini"] },
 ];
@@ -57,7 +69,25 @@ export type ProbeResult =
  * Makes one tiny real call to a provider with a company's key, to check that the key, the model
  * and the provider's answer work together. It never stores or logs the key.
  */
+export type ListModelsResult =
+  | { readonly ok: true; readonly models: readonly string[] }
+  | {
+      readonly ok: false;
+      readonly code: string;
+      readonly message: string;
+      readonly details?: JsonObject;
+    };
+
 export interface ProviderProbe {
+  /**
+   * The models the provider itself says this key can see, for chat. A guide: a provider may list
+   * a model and still refuse it for the key, so a listed model is not a working one until tried.
+   */
+  listModels(input: {
+    readonly provider: ProviderName;
+    readonly apiKey: string;
+  }): Promise<ListModelsResult>;
+
   probe(input: {
     readonly provider: ProviderName;
     readonly model: string;
