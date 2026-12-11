@@ -242,6 +242,28 @@ function interpret(
           excerpt,
         );
       }
+      if (status === 403) {
+        return done(
+          fail(
+            "skill.error.forbidden",
+            `The company's system refused "${call.slug}" (HTTP 403): the action is not allowed. Tell the person they do not have access to it, and do not call it again.`,
+            { reason: "forbidden", status, body: excerpt },
+          ),
+          status,
+          excerpt,
+        );
+      }
+      if (status === 404 || status === 409 || status === 422) {
+        return done(
+          fail(
+            "skill.error.precondition",
+            `The company's system could not complete "${call.slug}" (HTTP ${String(status)}) because something it needs is missing or in conflict. Read the details and tell the person what is missing; create it only with another skill you have.`,
+            { reason: "precondition", status, body: excerpt },
+          ),
+          status,
+          excerpt,
+        );
+      }
       if (status >= 400 && status < 500) {
         return done(
           fail(

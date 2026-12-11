@@ -1,4 +1,4 @@
-import { argumentProblems } from "@chatbot/domain";
+import { argumentProblems, missingSkillMessage } from "@chatbot/domain";
 import type { Run } from "@chatbot/domain";
 import type {
   Clock,
@@ -52,7 +52,7 @@ export class HttpSkillExecutor implements SkillExecutor {
         ok: false,
         error: {
           code: "skill.error.unknown",
-          message: `There is no available skill named "${call.skill}"`,
+          message: missingSkillMessage(call.skill),
         },
       };
     }

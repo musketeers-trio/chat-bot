@@ -74,10 +74,37 @@ describe("executeRun: plain answer", () => {
     const runId = await w.send(await w.conversation(), "hi");
     await w.execute(runId);
     expect(seen[0]).toMatchObject({
-      system: "Be brief.",
       model: "fake-model",
       messages: [{ role: "user", text: "hi" }],
     });
+    expect(seen[0]?.system.startsWith("Be brief.")).toBe(true);
+  });
+
+  it("always adds the platform rule about missing skills and denied access after the bot's own prompt", async () => {
+    const run = async (systemPrompt: string) => {
+      const seen: LlmRequest[] = [];
+      const w = createWorld({
+        script: scripts.plainAnswer("ok"),
+        systemPrompt,
+        wrapLlm: (inner): LlmProvider => ({
+          id: "spy",
+          capabilities: (m) => inner.capabilities(m),
+          stream: (request): AsyncIterable<LlmStreamPart> => {
+            seen.push(request);
+            return inner.stream(request);
+          },
+        }),
+      });
+      await w.execute(await w.send(await w.conversation(), "hi"));
+      return seen[0]?.system ?? "";
+    };
+    for (const prompt of ["Be brief.", ""]) {
+      const system = await run(prompt);
+      expect(system.startsWith(prompt)).toBe(true);
+      expect(system).toContain("none of your tools");
+      expect(system).toContain("permission");
+      expect(system).toContain("tell the person");
+    }
   });
 
   it("returns not_found for an unknown run and does not throw", async () => {
@@ -191,9 +218,11 @@ describe("executeRun: tools", () => {
     const runId = await w.send(conversation, "hack");
     await w.execute(runId);
     expect(w.skills.invocations).toBe(0);
-    expect((await w.items(conversation))[2]).toMatchObject({
+    const result = (await w.items(conversation))[2];
+    expect(result).toMatchObject({
       outcome: { kind: "error", error: { code: "skill.error.not_allowed" } },
     });
+    expect(JSON.stringify(result)).toContain("not available");
   });
 
   it("stops executing a tool after its error cap and tells the model, without crashing the run", async () => {

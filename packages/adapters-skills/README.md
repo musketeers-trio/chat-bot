@@ -28,7 +28,7 @@ src/
    - 3xx is a failure;
    - response validated against the skill's output schema;
    - circuit breaker per skill and per tenant.
-3. **Failures are named data for the model:** `skill.error.timeout`, `skill.error.http`, `skill.error.schema`. They are returned, not thrown.
+3. **Failures are named data for the model:** `skill.error.timeout`, `skill.error.http`, `skill.error.schema`, `skill.error.forbidden` (403) and `skill.error.precondition` (404, 409, 422). They are returned, not thrown.
 4. **Result shape:** `{ data, stateUpdates?, messages? }`. Read tolerantly: ignore unknown fields.
 5. **Mock (F3).** Declarative: input matcher to canned output, plus latency and failure injection. Selected only in `test` mode or by evals. It must be unreachable with a live key.
 6. **MCP (F7).** Target spec 2026-07-28 (stateless, `Mcp-Method` and `Mcp-Name` headers), compatible with 2025-11-25 during the deprecation window. OAuth 2.1 with PKCE S256, `resource`, `iss` validation, no token passthrough. Pin the `tools/list` hash and require re-approval when it changes. **Before starting F7, confirm which `@modelcontextprotocol/sdk` version implements 2026-07-28** (see ADR 0006).

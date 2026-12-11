@@ -157,6 +157,16 @@ describe("HttpSkillExecutor", () => {
     expect(off.seen.length + none.seen.length).toBe(0);
   });
 
+  it("tells the model, in a fixed message, that a skill that does not exist is not available and must not be worked around", async () => {
+    const { executor } = await setup({ skills: [] });
+    const out = await executor.execute(call({ skill: "crear_inmueble" }));
+    expect(out).toMatchObject({ ok: false, error: { code: "skill.error.unknown" } });
+    const message = out.ok ? "" : out.error.message;
+    expect(message).toContain('"crear_inmueble"');
+    expect(message).toContain("not available");
+    expect(message).toContain("tell the person");
+  });
+
   it("does not reach another company's skill", async () => {
     const { executor, seen } = await setup({
       skills: [skill({ companyId: "00000000-0000-4000-8000-0000000000c2" })],
