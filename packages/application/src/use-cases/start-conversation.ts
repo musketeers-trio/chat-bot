@@ -6,6 +6,7 @@ import {
   type BotVersionId,
   type Conversation,
   type DomainError,
+  type EndUserId,
   type Result,
   type TenantId,
 } from "@chatbot/domain";
@@ -26,6 +27,8 @@ export interface StartConversationCommand {
   readonly botVersionId: BotVersionId;
   /** The console user who owns the thread, when there is one. */
   readonly userId?: string;
+  /** Who is talking, as the company knows them. It lets the activity log be read per person. */
+  readonly endUserId?: EndUserId;
   /** The credential of the person who is talking, for skills that act as them. */
   readonly endUserToken?: EndUserTokenInput;
 }
@@ -41,6 +44,7 @@ export async function startConversation(
     status: "bot",
     createdAt: deps.clock.now(),
     ...(command.userId === undefined ? {} : { userId: command.userId }),
+    ...(command.endUserId === undefined ? {} : { endUserId: command.endUserId }),
   };
   const credential =
     command.endUserToken === undefined

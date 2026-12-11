@@ -1,10 +1,18 @@
 import { scripts } from "@chatbot/adapters-llm/fake";
-import { asConversationId, asRunId, asTenantId, type Item } from "@chatbot/domain";
+import {
+  asBotVersionId,
+  asConversationId,
+  asEndUserId,
+  asRunId,
+  asTenantId,
+  type Item,
+} from "@chatbot/domain";
 import type { RunQueue } from "@chatbot/ports";
 import { describe, expect, it } from "vitest";
 
 import { createWorld, tool } from "../testing/world.testkit";
 import { handleMessage } from "./handle-message";
+import { startConversation } from "./start-conversation";
 
 const world = () => createWorld({ script: scripts.plainAnswer("hi there"), tools: [tool("a__b")] });
 
@@ -21,6 +29,20 @@ describe("startConversation", () => {
       r.conversations.get(conversation.id),
     );
     expect(stored).toEqual(conversation);
+  });
+
+  it("remembers who is talking when the company says so, and nobody when it does not", async () => {
+    const w = world();
+    const ana = await startConversation(
+      { persistence: w.persistence, clock: w.clock, ids: w.ids },
+      {
+        tenantId: w.tenantId,
+        botVersionId: asBotVersionId("bot-v1"),
+        endUserId: asEndUserId("45"),
+      },
+    );
+    expect(ana).toMatchObject({ ok: true, value: { endUserId: "45" } });
+    expect(await w.conversation()).not.toHaveProperty("endUserId");
   });
 });
 

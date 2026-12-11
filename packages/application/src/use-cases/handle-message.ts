@@ -14,6 +14,7 @@ import {
 } from "@chatbot/domain";
 import type { Clock, IdGenerator, Persistence, RunQueue, SecretBox } from "@chatbot/ports";
 
+import type { ActivityRecorder } from "../activity";
 import { sealEndUserCredential, type EndUserTokenInput } from "./end-user-credential";
 
 export interface HandleMessageDeps {
@@ -23,6 +24,8 @@ export interface HandleMessageDeps {
   readonly ids: IdGenerator;
   /** Needed only to keep the credential of the person who is talking (it is sealed). */
   readonly secrets?: SecretBox;
+  /** When present, an accepted message is also written to the activity log, by reference. */
+  readonly activity?: ActivityRecorder;
 }
 
 export interface HandleMessageCommand {
@@ -58,14 +61,16 @@ export async function handleMessage(
     );
   }
   try {
-    return await deps.persistence.withTenant(command.tenantId, async (repositories) => {
+    const accepted = await deps.persistence.withTenant(command.tenantId, async (repositories) => {
       const conversation = await repositories.conversations.get(command.conversationId);
       if (conversation === undefined) {
-        return err(domainError("RESOURCE_NOT_FOUND", "Conversation not found", "tenant"));
+        return {
+          result: err(domainError("RESOURCE_NOT_FOUND", "Conversation not found", "tenant")),
+        };
       }
       if (command.endUserToken !== undefined) {
         const credential = sealEndUserCredential(deps, conversation.id, command.endUserToken);
-        if (!credential.ok) return err(credential.error);
+        if (!credential.ok) return { result: err(credential.error) };
         await repositories.endUserCredentials.put(conversation.id, credential.value);
       }
       const now = deps.clock.now();
@@ -95,13 +100,31 @@ export async function handleMessage(
       };
       await repositories.runs.create(run);
       await deps.queue.enqueue({ tenantId: command.tenantId, runId });
-      return ok({
-        runId,
-        conversationId: conversation.id,
-        userItemId: item.id,
-        status: "queued" as const,
-      });
+      return {
+        result: ok({
+          runId,
+          conversationId: conversation.id,
+          userItemId: item.id,
+          status: "queued" as const,
+        }),
+        endUserId: conversation.endUserId,
+      };
     });
+    // After the commit: no line for a message that was rolled back. Never throws.
+    if (accepted.result.ok) {
+      const { runId, conversationId, userItemId } = accepted.result.value;
+      await deps.activity?.record({
+        key: `message.received:${userItemId}`,
+        tenantId: command.tenantId,
+        conversationId,
+        runId,
+        itemId: userItemId,
+        kind: "message.received",
+        severity: "info",
+        ...(accepted.endUserId === undefined ? {} : { endUserId: accepted.endUserId }),
+      });
+    }
+    return accepted.result;
   } catch {
     return err(domainError("INTERNAL_ERROR", "Could not accept the message", "platform"));
   }

@@ -623,6 +623,17 @@ async function emitToolEvents(
       { type: "tool.error", stepIndex, callId: call.callId, error: outcome.error },
       key,
     );
+    // The skill's name and the stable code only: its message and arguments can hold tenant data.
+    await ctx.deps.activity?.record({
+      key: `skill.failed:${ctx.ref.runId}:${call.callId}`,
+      tenantId: ctx.ref.tenantId,
+      conversationId: ctx.run.conversationId,
+      runId: ctx.ref.runId,
+      kind: "skill.failed",
+      severity: "warn",
+      code: outcome.error.code,
+      detail: { skill: call.skill },
+    });
   }
 }
 
@@ -682,6 +693,16 @@ async function approvalGate(
     `step:${String(stepIndex)}:requires-action:${call.callId}`,
   );
   ctx.log.info("run.requires_action", { stepIndex });
+  // The skill's name only: the arguments are what the person is about to confirm, not log material.
+  await deps.activity?.record({
+    key: `run.requires_action:${ref.runId}:${call.callId}`,
+    tenantId: ref.tenantId,
+    conversationId: ctx.run.conversationId,
+    runId: ref.runId,
+    kind: "run.requires_action",
+    severity: "info",
+    detail: { skill: call.skill },
+  });
   return { kind: "waiting", outcome: { kind: "requires_action" } };
 }
 

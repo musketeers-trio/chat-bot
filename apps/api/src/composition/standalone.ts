@@ -9,9 +9,15 @@ import { HttpSkillExecutor, createRunTools } from "@chatbot/adapters-skills";
 import { createNoopTracer, createOtelMeter } from "@chatbot/adapters-observability";
 import { MemoryEventBus, createCompanyOfRun } from "@chatbot/adapters-persistence";
 import { MemoryRunQueue } from "@chatbot/adapters-queue";
-import { processRunJob, type ConsoleDeps, type RunEngineDeps } from "@chatbot/application";
+import {
+  createActivityRecorder,
+  processRunJob,
+  type ConsoleDeps,
+  type RunEngineDeps,
+} from "@chatbot/application";
 import { DEFAULT_RUN_LIMITS, type RunConfiguration } from "@chatbot/domain";
 import type {
+  ClientEventLog,
   Clock,
   IdGenerator,
   LlmProvider,
@@ -44,6 +50,8 @@ export interface StandaloneDeps {
   readonly logger: Logger;
   readonly config: ApiConfig;
   readonly console?: ConsoleDeps;
+  /** Where the activity log is written. Without it nothing is recorded. */
+  readonly activityLog?: ClientEventLog;
 }
 
 export interface StandaloneRuntime {
@@ -91,9 +99,20 @@ export function createStandalone(deps: StandaloneDeps): StandaloneRuntime {
           }),
           resolveTools: createRunTools({ companyOf, registry: deps.console.skills.registry }),
         };
+  const activity =
+    deps.activityLog === undefined
+      ? undefined
+      : createActivityRecorder({
+          log: deps.activityLog,
+          persistence: deps.persistence,
+          clock: deps.clock,
+          ids: deps.ids,
+          logger: deps.logger,
+        });
   const engine: RunEngineDeps = {
     persistence: deps.persistence,
     llm: deps.llm,
+    ...(activity === undefined ? {} : { activity }),
     // With accounts, each run uses its company's own provider key (see createByokResolver).
     ...(deps.console === undefined || companyOf === undefined
       ? {}
@@ -127,6 +146,7 @@ export function createStandalone(deps: StandaloneDeps): StandaloneRuntime {
     logger: deps.logger,
     config: deps.config,
     ...(deps.console === undefined ? {} : { console: deps.console }),
+    ...(activity === undefined ? {} : { activity }),
   });
   return {
     app,

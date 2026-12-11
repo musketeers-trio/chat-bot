@@ -3,6 +3,7 @@ import {
   DEFAULT_RUN_LIMITS,
   asBotVersionId,
   asConversationId,
+  asEndUserId,
   asRunId,
   type Conversation,
   type Item,
@@ -14,11 +15,12 @@ import {
   type Step,
   type ToolDefinition,
 } from "@chatbot/domain";
-import type { LlmProvider, LlmRequest, LlmStreamPart } from "@chatbot/ports";
+import type { ClientEventLog, LlmProvider, LlmRequest, LlmStreamPart } from "@chatbot/ports";
 import {
   FakeClock,
   FakeDigest,
   FakeSkillExecutor,
+  InMemoryClientEventLog,
   InMemoryEventBus,
   InMemoryPersistence,
   InMemoryRunConfigurationSource,
@@ -31,6 +33,7 @@ import {
   type SkillHandler,
 } from "@chatbot/ports/testing";
 
+import { createActivityRecorder } from "../activity";
 import type { RunEngineDeps } from "../run-engine/deps";
 import { executeRun } from "../run-engine/execute-run";
 import { cancelRun } from "../use-cases/cancel-run";
@@ -66,6 +69,8 @@ export interface WorldOptions {
   readonly systemPrompt?: string;
   /** Wraps the provider, for tests that act in the middle of a model stream. */
   readonly wrapLlm?: (inner: LlmProvider) => LlmProvider;
+  /** Where the activity log goes. Defaults to an in-memory one, readable as `world.activity`. */
+  readonly activityLog?: ClientEventLog;
 }
 
 export const tool = (name: string, extra: Partial<ToolDefinition> = {}): ToolDefinition => ({
@@ -85,6 +90,15 @@ export function createWorld(options: WorldOptions) {
   const tracer = new RecordingTracer();
   const meter = new RecordingMeter();
   const logger = new RecordingLogger();
+  const activityLog = options.activityLog ?? new InMemoryClientEventLog();
+  // Its own id sequence, so recording never shifts the ids the other tests assert on.
+  const activity = createActivityRecorder({
+    log: activityLog,
+    persistence,
+    clock,
+    ids: new SequentialIdGenerator("evt"),
+    logger,
+  });
   const skills = new FakeSkillExecutor(options.skills ?? {});
   const configurations = new InMemoryRunConfigurationSource();
   const configuration: RunConfiguration = {
@@ -116,6 +130,7 @@ export function createWorld(options: WorldOptions) {
       tracer,
       meter,
       logger,
+      activity,
       limits: options.ceiling ?? DEFAULT_RUN_LIMITS,
     };
   };
@@ -131,6 +146,8 @@ export function createWorld(options: WorldOptions) {
     tracer,
     meter,
     logger,
+    /** The activity log the engine and the use cases write to. */
+    activity: activityLog,
     skills,
     configuration,
     configurations,
@@ -141,10 +158,14 @@ export function createWorld(options: WorldOptions) {
       return llms.reduce((sum, llm) => sum + llm.calls, 0);
     },
 
-    async conversation(): Promise<Conversation> {
+    async conversation(endUserId?: string): Promise<Conversation> {
       const result = await startConversation(
         { persistence, clock, ids },
-        { tenantId, botVersionId: BOT_VERSION },
+        {
+          tenantId,
+          botVersionId: BOT_VERSION,
+          ...(endUserId === undefined ? {} : { endUserId: asEndUserId(endUserId) }),
+        },
       );
       if (!result.ok) throw new Error(result.error.message);
       return result.value;
@@ -153,7 +174,7 @@ export function createWorld(options: WorldOptions) {
     /** Sends a message and returns the queued run id. */
     async send(conversation: Conversation, text: string): Promise<RunId> {
       const result = await handleMessage(
-        { persistence, queue, clock, ids },
+        { persistence, queue, clock, ids, activity },
         { tenantId, conversationId: conversation.id, text },
       );
       if (!result.ok) throw new Error(result.error.message);
@@ -164,7 +185,8 @@ export function createWorld(options: WorldOptions) {
     execute: (runId: RunId, worker: RunEngineDeps = deps) =>
       executeRun(worker, { tenantId, runId }),
 
-    cancel: (runId: RunId) => cancelRun({ persistence, queue, events, clock }, { tenantId, runId }),
+    cancel: (runId: RunId) =>
+      cancelRun({ persistence, queue, events, clock, activity }, { tenantId, runId }),
 
     run: (runId: RunId): Promise<Run | undefined> =>
       persistence.withTenant(tenantId, (r) => r.runs.get(runId)),

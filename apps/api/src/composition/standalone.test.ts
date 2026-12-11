@@ -1,7 +1,13 @@
 /* eslint-disable @typescript-eslint/no-unnecessary-type-assertion -- res.json() is untyped by design */
 import { FakeLlmProvider, scripts } from "@chatbot/adapters-llm/fake";
 import { asBotVersionId, asTenantId } from "@chatbot/domain";
-import { InMemoryPersistence, RecordingLogger, uuidFor, waitFor } from "@chatbot/ports/testing";
+import {
+  InMemoryClientEventLog,
+  InMemoryPersistence,
+  RecordingLogger,
+  uuidFor,
+  waitFor,
+} from "@chatbot/ports/testing";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createStandalone, type StandaloneRuntime } from "./standalone";
@@ -15,7 +21,10 @@ afterEach(async () => {
   runtime = undefined;
 });
 
-function build(script = scripts.plainAnswer("Hello from standalone")) {
+function build(
+  script = scripts.plainAnswer("Hello from standalone"),
+  activityLog?: InMemoryClientEventLog,
+) {
   let counter = 0;
   runtime = createStandalone({
     persistence: new InMemoryPersistence(),
@@ -30,6 +39,7 @@ function build(script = scripts.plainAnswer("Hello from standalone")) {
       },
     },
     logger: new RecordingLogger(),
+    ...(activityLog === undefined ? {} : { activityLog }),
     config: {
       apiKey: API_KEY,
       tenantId: asTenantId(uuidFor("t")),
@@ -115,6 +125,19 @@ describe("standalone runtime: API and worker in one process, no Redis", () => {
       const b = await statusOf(app, second.runId);
       return a.status === "completed" && b.status === "completed";
     }, 5_000);
+  });
+
+  it("writes the activity log: the message when it arrives and how the run ended", async () => {
+    const log = new InMemoryClientEventLog();
+    const { app } = build(undefined, log);
+    const { runId } = await converse(app, "hi");
+    const kinds = async () =>
+      (await log.list({ page: 1, perPage: 50 })).events.map((e) => e.kind).sort();
+
+    await waitFor(async () => (await kinds()).length === 2, 5_000);
+
+    expect(await kinds()).toEqual(["message.received", "run.completed"]);
+    expect((await statusOf(app, runId)).status).toBe("completed");
   });
 
   it("stops cleanly", async () => {

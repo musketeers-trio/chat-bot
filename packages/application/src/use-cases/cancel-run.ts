@@ -11,6 +11,7 @@ import {
 } from "@chatbot/domain";
 import type { Clock, EventBus, Persistence, RunQueue } from "@chatbot/ports";
 
+import type { ActivityRecorder } from "../activity";
 import { emitTerminalEvents } from "../run-engine/terminal";
 
 export interface CancelRunDeps {
@@ -18,6 +19,8 @@ export interface CancelRunDeps {
   readonly queue: RunQueue;
   readonly events: EventBus;
   readonly clock: Clock;
+  /** When present, a run cancelled here is also written to the activity log. */
+  readonly activity?: ActivityRecorder;
 }
 
 export interface CancelRunCommand {

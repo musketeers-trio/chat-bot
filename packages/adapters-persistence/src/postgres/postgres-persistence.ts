@@ -2,6 +2,7 @@ import {
   asBotVersionId,
   asCallId,
   asConversationId,
+  asEndUserId,
   asInstant,
   asItemId,
   asRunId,
@@ -152,10 +153,11 @@ interface ConversationRow {
   status: Conversation["status"];
   user_id: string | null;
   title: string | null;
+  end_user_id: string | null;
   created_ms: string;
 }
 
-const CONVERSATION_COLUMNS = `id, bot_version_id, status, user_id, title, ${MS("created_at")} AS created_ms`;
+const CONVERSATION_COLUMNS = `id, bot_version_id, status, user_id, title, end_user_id, ${MS("created_at")} AS created_ms`;
 
 const toConversation = (tenantId: TenantId, row: ConversationRow): Conversation => ({
   id: asConversationId(row.id),
@@ -165,6 +167,7 @@ const toConversation = (tenantId: TenantId, row: ConversationRow): Conversation 
   createdAt: asInstant(num(row.created_ms)),
   ...(row.user_id === null ? {} : { userId: row.user_id }),
   ...(row.title === null ? {} : { title: row.title }),
+  ...(row.end_user_id === null ? {} : { endUserId: asEndUserId(row.end_user_id) }),
 });
 
 /**
@@ -191,9 +194,18 @@ function repositoriesFor(tenantId: TenantId, sql: SqlClient): TenantRepositories
   const conversations: ConversationRepository = {
     create: async (c: Conversation) => {
       await sql.query(
-        `INSERT INTO conversations (tenant_id, id, bot_version_id, status, created_at, user_id, title)
-         VALUES ($1, $2, $3, $4, ${TS("$5")}, $6, $7)`,
-        [tenantId, c.id, c.botVersionId, c.status, c.createdAt, c.userId ?? null, c.title ?? null],
+        `INSERT INTO conversations (tenant_id, id, bot_version_id, status, created_at, user_id, title, end_user_id)
+         VALUES ($1, $2, $3, $4, ${TS("$5")}, $6, $7, $8)`,
+        [
+          tenantId,
+          c.id,
+          c.botVersionId,
+          c.status,
+          c.createdAt,
+          c.userId ?? null,
+          c.title ?? null,
+          c.endUserId ?? null,
+        ],
       );
     },
     get: async (id) => {
@@ -206,7 +218,7 @@ function repositoriesFor(tenantId: TenantId, sql: SqlClient): TenantRepositories
     },
     listByUser: async (userId) => {
       const { rows } = await sql.query<ConversationRow & { updated_ms: string }>(
-        `SELECT c.id, c.bot_version_id, c.status, c.user_id, c.title,
+        `SELECT c.id, c.bot_version_id, c.status, c.user_id, c.title, c.end_user_id,
                 ${MS("c.created_at")} AS created_ms,
                 ${MS("COALESCE(MAX(i.created_at), c.created_at)")} AS updated_ms
            FROM conversations c

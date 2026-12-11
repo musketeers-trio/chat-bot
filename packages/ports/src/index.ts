@@ -1,3 +1,4 @@
+export * from "./client-events";
 export * from "./egress";
 export * from "./events";
 export * from "./llm";

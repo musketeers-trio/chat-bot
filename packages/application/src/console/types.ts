@@ -1,10 +1,12 @@
 import type { DomainError, Result } from "@chatbot/domain";
 import type {
   ApiKeyMinter,
+  ClientEventLog,
   Clock,
   ConsoleStore,
   IdGenerator,
   PasswordHasher,
+  Persistence,
   ProviderCatalog,
   ProviderProbe,
   SecretBox,
@@ -40,6 +42,10 @@ export interface ConsoleDeps {
   readonly probe?: ProviderProbe;
   /** The skills registry and its helpers. Without it the skills routes are unavailable. */
   readonly skills?: SkillDeps;
+  /** The activity log to read. Without it the activity route is unavailable. */
+  readonly activityLog?: ClientEventLog;
+  /** Reads the text of a message the activity log points at. Without it no text is shown. */
+  readonly persistence?: Persistence;
 }
 
 /** Who is acting, already authenticated by the transport. */

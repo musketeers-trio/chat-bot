@@ -1,3 +1,4 @@
+import type { ActivityLine } from "@chatbot/application";
 import type { Item, Run, RunEvent } from "@chatbot/domain";
 import type {
   ApiKeyRecord,
@@ -157,6 +158,24 @@ export const toPublicKey = (k: ApiKeyRecord) => ({
 });
 
 export const toPublicLog = (l: LogRecord) => ({ id: l.id, at: iso(l.at), text: l.text });
+
+/**
+ * One line of the activity log. Absent values are `null`, never missing. The item reference and
+ * the dedupe key stay inside: `text` is the (shortened, key-free) message the event points at.
+ */
+export const toPublicClientEvent = ({ event, text }: ActivityLine) => ({
+  id: event.id,
+  at: iso(event.at),
+  kind: event.kind,
+  severity: event.severity,
+  tenant_id: event.tenantId,
+  conversation_id: event.conversationId ?? null,
+  run_id: event.runId ?? null,
+  end_user_id: event.endUserId ?? null,
+  code: event.code ?? null,
+  detail: event.detail ?? null,
+  text: text ?? null,
+});
 
 /** Never carries the signing secret, not even sealed. */
 export const toPublicSkill = (k: SkillRecord) => ({

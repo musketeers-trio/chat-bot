@@ -1,5 +1,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import {
+  clientEventLogContract,
   consoleStoreContract,
   persistenceContract,
   providerCatalogContract,
@@ -8,6 +9,7 @@ import {
 import { describe, expect, it } from "vitest";
 
 import { runMigrations } from "./migrate";
+import { PostgresClientEventLog } from "./postgres-client-event-log";
 import { PostgresConsoleStore } from "./postgres-console-store";
 import { PostgresProviderCatalog } from "./postgres-provider-catalog";
 import { PostgresSkillRegistry } from "./postgres-skill-registry";
@@ -59,6 +61,13 @@ skillRegistryContract("PostgresSkillRegistry (PGlite)", async () => {
   };
 });
 
+clientEventLogContract("PostgresClientEventLog (PGlite)", async () => {
+  const db = new PGlite();
+  const pool = pglitePool(db);
+  await runMigrations(pool);
+  return { log: new PostgresClientEventLog(pool), close: () => db.close() };
+});
+
 providerCatalogContract("PostgresProviderCatalog (PGlite)", async () => {
   const db = new PGlite();
   const pool = pglitePool(db);
@@ -98,6 +107,7 @@ describe("migrations", () => {
     expect(tables.rows.map((t) => t.table_name).sort()).toEqual(
       [
         "approvals",
+        "client_events",
         "conversations",
         "end_user_credentials",
         "items",
@@ -110,7 +120,7 @@ describe("migrations", () => {
       `select table_name, is_nullable from information_schema.columns
        where table_schema = 'public' and column_name = 'tenant_id'`,
     );
-    expect(columns.rows).toHaveLength(6);
+    expect(columns.rows).toHaveLength(7);
     expect(columns.rows.every((c) => c.is_nullable === "NO")).toBe(true);
     await db.close();
   });

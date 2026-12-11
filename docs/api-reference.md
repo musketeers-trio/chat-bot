@@ -143,12 +143,13 @@ curl -X POST $API/conversations/<conversation_id>/messages -H "Authorization: Be
   -d '{"text":"I need a plumber","end_user":{"token":"2|def..."}}'
 ```
 
-| Field                 | Rule                                                                                                                                                                |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `end_user.token`      | 8 to 4096 visible characters, no spaces (a Sanctum, JWT or similar token). Any other `end_user` field (such as `id`) is accepted and ignored.                       |
-| `end_user.expires_at` | Optional. A date and time **with a zone**, in the future. The platform keeps the token until then, and **never longer than 24 hours** after it received it.         |
-| Renewing              | A new `end_user` on any message **replaces** the stored one. Send it whenever the person's token is renewed, so a long conversation never runs on an expired token. |
-| Errors                | `422 VALIDATION_FAILED` with `details.fields` `end_user`, `end_user.token` or `end_user.expires_at`. Nothing is stored and no run is created.                       |
+| Field                 | Rule                                                                                                                                                                                                                                                                                                      |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `end_user.id`         | Optional, read when you open the conversation. Your own id for the person: 1 to 128 characters, or a whole number (kept as text). Kept with the conversation so you can read that person's [activity](#activity-log). A label, not a credential: it may come without a token. On a message it is ignored. |
+| `end_user.token`      | 8 to 4096 visible characters, no spaces (a Sanctum, JWT or similar token). Required whenever `end_user` has no `id`, and on every message that carries `end_user`.                                                                                                                                        |
+| `end_user.expires_at` | Optional. A date and time **with a zone**, in the future. The platform keeps the token until then, and **never longer than 24 hours** after it received it.                                                                                                                                               |
+| Renewing              | A new `end_user` on any message **replaces** the stored one. Send it whenever the person's token is renewed, so a long conversation never runs on an expired token.                                                                                                                                       |
+| Errors                | `422 VALIDATION_FAILED` with `details.fields` `end_user`, `end_user.id`, `end_user.token` or `end_user.expires_at`. Nothing is stored and no run is created.                                                                                                                                              |
 
 - The token is stored **encrypted**, tied to that conversation, and deleted with the conversation. It never appears in any answer, event or log.
 - It goes **only** to the HTTPS addresses of your own `user_token` skills. Never to a webhook skill, and never through a redirect.
@@ -181,6 +182,60 @@ curl -X POST $API/runs/<run_id>/approvals -H "Authorization: Bearer $KEY" -H "Co
 - A waiting run waits until it is decided or cancelled. There is no expiry yet. Several confirmations in one run come one after another.
 
 Show the person the arguments in plain words, not as JSON, and make rejecting as easy as approving.
+
+## Activity log
+
+What happens to each person who talks to your bot: what they wrote, whether a run ended well, whether a skill failed to answer, whether their connection dropped. Use it to answer "what happened to this person?" and, from your own backend, to show a person their own history.
+
+`GET /activity` with your key. It only ever returns your own company's events: another company's `company_id` answers `404`. Newest first.
+
+| Query              | Meaning                                                                                                        |
+| ------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `end_user_id`      | Only that person's events: the `end_user.id` you sent when you opened their conversation. 1 to 128 characters. |
+| `conversation_id`  | Only one conversation (a UUID).                                                                                |
+| `kind`             | One or more kinds, comma-separated (see below).                                                                |
+| `severity`         | `info`, `warn` or `error`, comma-separated.                                                                    |
+| `page`, `per_page` | Offset pagination. `per_page` defaults to 20 and is at most 100.                                               |
+
+Answer: `{ "data": [ event ], "meta": { "request_id": "...", "pagination": { "page", "per_page", "total", "total_pages", "has_more" } } }`. A value that cannot be used answers `422 VALIDATION_FAILED` naming the field.
+
+```json
+{
+  "id": "5c1e...",
+  "at": "2026-12-11T14:02:11.000Z",
+  "kind": "skill.failed",
+  "severity": "warn",
+  "tenant_id": "<your company id>",
+  "conversation_id": "9a3f...",
+  "run_id": "77b0...",
+  "end_user_id": "45",
+  "code": "skill.error.timeout",
+  "detail": { "skill": "create_service" },
+  "text": null
+}
+```
+
+Absent values are `null`, never missing. Ignore fields and `kind` values you do not know.
+
+| `kind`                | `severity` | Meaning                                                                                                                                                                                                      |
+| --------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `message.received`    | `info`     | A message from the person was accepted. `text` shows what they wrote.                                                                                                                                        |
+| `run.completed`       | `info`     | The assistant answered.                                                                                                                                                                                      |
+| `run.failed`          | `error`    | The run ended with an error. `code` is the stable code (for example `LLM_KEY_INVALID`, `LLM_PROVIDER_UNAVAILABLE`); `detail.fault` is `tenant` (you fix it) or `platform` (we do).                           |
+| `run.cancelled`       | `info`     | The run was cancelled.                                                                                                                                                                                       |
+| `run.requires_action` | `info`     | The run waits for a confirmation. `detail.skill` names the skill. The arguments are not logged.                                                                                                              |
+| `skill.failed`        | `warn`     | A skill did not answer, or answered with an error. `code` is the `skill.error.*` code (for example `skill.error.timeout`). The run may still finish.                                                         |
+| `stream.disconnected` | `warn`     | The person's event stream closed before the run ended, for example a dropped connection. It never cancels the run. `detail.last_event_id` is the last event delivered: reconnect with it as `Last-Event-ID`. |
+
+**Showing a person their own events.** The key reads every person of your company, so:
+
+- Call it from your **server**, never from a browser or a mobile app.
+- Take `end_user_id` from your own session, never from something the person typed.
+- Decide what to show: `code` and `detail` are for your team.
+
+**About `text`.** It exists only on `message.received` and is read from the conversation when you ask: shortened to 200 characters, with anything that looks like a key replaced by `[REDACTED]`. It is `null` once the conversation is deleted (the event itself stays). The log never holds what your skills received or answered.
+
+Events are written on a best-effort basis: a failure to write one never fails a message or a run.
 
 ## AI provider (BYOK)
 
@@ -516,3 +571,4 @@ Then your server:
 - The assistant uses at most 10 steps per run.
 - Company rules and limits saved in the console are not yet applied to answers.
 - Only Google (Gemini) provider keys can answer today.
+- The activity log has no retention policy yet: events are kept until one exists. It does not record failed sign-ins (no company is known) and cannot be read by the person themself: your backend reads it for them.
