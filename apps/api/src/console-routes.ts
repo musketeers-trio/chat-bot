@@ -463,19 +463,22 @@ export function registerConsoleRoutes(
     const rotated = unwrap(await rotateSkillSecret(deps, await actorOf(request), idParam(request)));
     return envelope(request, { skill: toPublicSkill(rotated.skill), secret: rotated.secret });
   });
-  app.post(`${PREFIX}/company/skills/:id/test`, async (request) =>
-    envelope(
-      request,
-      unwrap(
-        await testSkill(
-          deps,
-          await actorOf(request),
-          idParam(request),
-          bodyOf(request).arguments ?? {},
-        ),
+  app.post(`${PREFIX}/company/skills/:id/test`, async (request) => {
+    const report = unwrap(
+      await testSkill(
+        deps,
+        await actorOf(request),
+        idParam(request),
+        bodyOf(request).arguments ?? {},
       ),
-    ),
-  );
+    );
+    return envelope(request, {
+      ok: report.ok,
+      status: report.status,
+      duration_ms: report.durationMs,
+      message: report.message,
+    });
+  });
   app.delete(`${PREFIX}/company/skills/:id`, async (request) => {
     unwrap(await deleteSkill(deps, await actorOf(request), idParam(request)));
     return envelope(request, { deleted: true });

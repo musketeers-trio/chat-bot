@@ -738,7 +738,12 @@ describe("skills", () => {
       user: ana.userId,
       body: { arguments: { id: "1", address: "x" } },
     });
-    expect(tested.json.data).toMatchObject({ ok: true, status: 201, message: '{"id":7}' });
+    expect(tested.json.data).toEqual({
+      ok: true,
+      status: 201,
+      duration_ms: 5,
+      message: '{"id":7}',
+    });
 
     const rotated = await call("POST", `/company/skills/${id}/rotate-secret`, { user: ana.userId });
     expect(rotated.json.data.secret).toMatch(/^whsec_/);
