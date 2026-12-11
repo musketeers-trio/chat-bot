@@ -10,8 +10,8 @@ import { HttpSkillInvoker } from "@chatbot/adapters-skills";
 import {
   PostgresConsoleStore,
   PostgresProviderCatalog,
-  PostgresSkillRegistry,
   PostgresPersistence,
+  PostgresSkillRegistry,
   RedisEventBus,
   pgPool,
 } from "@chatbot/adapters-persistence";

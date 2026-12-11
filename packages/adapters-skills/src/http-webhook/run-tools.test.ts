@@ -12,6 +12,11 @@ const skill = (slug: string, over: Partial<SkillRecord> = {}): SkillRecord => ({
   slug,
   description: `does ${slug}`,
   url: "https://x.example.com",
+  kind: "webhook",
+  method: "POST",
+  access: "write",
+  auth: "none",
+  confirm: false,
   inputSchema: { type: "object", additionalProperties: false, properties: {}, required: [] },
   timeoutMs: 5_000,
   idempotent: false,
@@ -24,7 +29,7 @@ const skill = (slug: string, over: Partial<SkillRecord> = {}): SkillRecord => ({
 });
 
 describe("createRunTools", () => {
-  it("offers the run's company's enabled skills as tools, never needing approval, sorted", async () => {
+  it("offers the run's company's enabled skills as tools, sorted", async () => {
     const registry = new InMemorySkillRegistry();
     await registry.insert(skill("b_second"));
     await registry.insert(skill("a_first"));
@@ -44,5 +49,18 @@ describe("createRunTools", () => {
       sampleRun(),
     );
     expect(tools).toEqual([]);
+  });
+
+  it("marks the skills that need confirmation, so the run pauses before they run", async () => {
+    const registry = new InMemorySkillRegistry();
+    await registry.insert(skill("a_writes", { confirm: true, auth: "user_token", kind: "http" }));
+    await registry.insert(skill("b_reads", { access: "read" }));
+    const companyOf: CompanyOfRun = () =>
+      Promise.resolve({ companyId: COMPANY, viaConsole: false });
+    const tools = await createRunTools({ companyOf, registry })(sampleRun());
+    expect(tools.map((t) => [t.name, t.requiresApproval])).toEqual([
+      ["a_writes", true],
+      ["b_reads", false],
+    ]);
   });
 });

@@ -21,10 +21,10 @@ import {
   registerCompany,
   rejectCompany,
   removeByok,
-  rotateSkillSecret,
   resetPassword,
   resubmitCompany,
   revokeKey,
+  rotateSkillSecret,
   saveByok,
   saveRules,
   saveSettings,
@@ -84,6 +84,11 @@ interface Body {
   readonly description?: unknown;
   readonly url?: unknown;
   readonly input_schema?: unknown;
+  readonly kind?: unknown;
+  readonly method?: unknown;
+  readonly access?: unknown;
+  readonly auth?: unknown;
+  readonly confirm?: unknown;
   readonly timeout_ms?: unknown;
   readonly idempotent?: unknown;
   readonly enabled?: unknown;
@@ -537,12 +542,22 @@ export function registerConsoleRoutes(
     const b = bodyOf(request);
     const timeoutMs = optional(b.timeout_ms, "timeout_ms", "number");
     const idempotent = optional(b.idempotent, "idempotent", "boolean");
+    const kind = optional(b.kind, "kind", "string");
+    const method = optional(b.method, "method", "string");
+    const access = optional(b.access, "access", "string");
+    const auth = optional(b.auth, "auth", "string");
+    const confirm = optional(b.confirm, "confirm", "boolean");
     const created = unwrap(
       await createSkill(deps, actor, {
         slug: text(b.slug),
         description: text(b.description),
         url: text(b.url),
         inputSchema: b.input_schema,
+        ...(kind === undefined ? {} : { kind }),
+        ...(method === undefined ? {} : { method }),
+        ...(access === undefined ? {} : { access }),
+        ...(auth === undefined ? {} : { auth }),
+        ...(confirm === undefined ? {} : { confirm }),
         ...(timeoutMs === undefined ? {} : { timeoutMs }),
         ...(idempotent === undefined ? {} : { idempotent }),
       }),
@@ -564,10 +579,18 @@ export function registerConsoleRoutes(
     const timeoutMs = optional(b.timeout_ms, "timeout_ms", "number");
     const idempotent = optional(b.idempotent, "idempotent", "boolean");
     const enabled = optional(b.enabled, "enabled", "boolean");
+    const method = optional(b.method, "method", "string");
+    const access = optional(b.access, "access", "string");
+    const auth = optional(b.auth, "auth", "string");
+    const confirm = optional(b.confirm, "confirm", "boolean");
     const updated = unwrap(
       await updateSkill(deps, actor, id, {
         ...(description === undefined ? {} : { description }),
         ...(url === undefined ? {} : { url }),
+        ...(method === undefined ? {} : { method }),
+        ...(access === undefined ? {} : { access }),
+        ...(auth === undefined ? {} : { auth }),
+        ...(confirm === undefined ? {} : { confirm }),
         ...(b.input_schema === undefined ? {} : { inputSchema: b.input_schema }),
         ...(timeoutMs === undefined ? {} : { timeoutMs }),
         ...(idempotent === undefined ? {} : { idempotent }),

@@ -13,11 +13,14 @@ import { HttpSkillInvoker } from "./http-skill-invoker";
 class ScriptedEgress implements EgressHttpClient {
   readonly requests: EgressRequest[] = [];
   constructor(private readonly answers: EgressResult[]) {}
-  post(request: EgressRequest): Promise<EgressResult> {
+  request(request: EgressRequest): Promise<EgressResult> {
     this.requests.push(request);
     const next = this.answers.shift();
     if (next === undefined) throw new Error("no more scripted answers");
     return Promise.resolve(next);
+  }
+  post(request: EgressRequest): Promise<EgressResult> {
+    return this.request({ ...request, method: "POST" });
   }
 }
 
@@ -214,5 +217,127 @@ describe("HttpSkillInvoker: retries", () => {
       error: { code: "skill.error.http", details: { reason: "network" } },
     });
     if (!result.outcome.ok) expect(result.outcome.error.message).not.toContain("10.0.0.5");
+  });
+});
+
+const header = (r: EgressRequest | undefined, name: string): string | undefined =>
+  Object.entries(r?.headers ?? {}).find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1];
+
+const http = (over: Partial<SkillInvocation> = {}): SkillInvocation =>
+  invocation({
+    kind: "http",
+    method: "POST",
+    url: "https://api.sos.example.com/v1/services",
+    arguments: { address: "Calle 1", notes: null },
+    ...over,
+  });
+
+describe("HttpSkillInvoker: an http skill, the request", () => {
+  it("sends the arguments as the JSON body of a POST, with an Idempotency-Key equal to the webhook-id", async () => {
+    const { egress, invoker } = setup([respond(201, '{"id":1}')]);
+    await invoker.invoke(http());
+    const sent = egress.requests[0];
+    expect(sent?.method).toBe("POST");
+    expect(sent?.url).toBe("https://api.sos.example.com/v1/services");
+    expect(sent?.body).toBe('{"address":"Calle 1","notes":null}');
+    expect(header(sent, "idempotency-key")).toBe("msg-1");
+    expect(header(sent, "webhook-id")).toBe("msg-1");
+    expect(header(sent, "authorization")).toBeUndefined();
+  });
+
+  it("puts {id} from the arguments in the path, encoded, and not in the body", async () => {
+    const { egress, invoker } = setup([respond(200, "{}")]);
+    await invoker.invoke(
+      http({
+        method: "PUT",
+        url: "https://api.sos.example.com/v1/services/{id}",
+        arguments: { id: "a b/c", status: "done" },
+      }),
+    );
+    expect(egress.requests[0]?.url).toBe("https://api.sos.example.com/v1/services/a%20b%2Fc");
+    expect(egress.requests[0]?.body).toBe('{"status":"done"}');
+    expect(header(egress.requests[0], "idempotency-key")).toBeUndefined();
+  });
+
+  it("sends GET arguments as a query, with no body and no Idempotency-Key", async () => {
+    const { egress, invoker } = setup([respond(200, "[]")]);
+    await invoker.invoke(
+      http({
+        method: "GET",
+        url: "https://api.sos.example.com/v1/properties",
+        arguments: { code: "ABC-123", page: 2, active: true, tags: ["a", "b"], skip: null },
+      }),
+    );
+    expect(egress.requests[0]?.method).toBe("GET");
+    expect(egress.requests[0]?.url).toBe(
+      "https://api.sos.example.com/v1/properties?code=ABC-123&page=2&active=true&tags=a&tags=b",
+    );
+    expect(egress.requests[0]?.body).toBe("");
+    expect(header(egress.requests[0], "idempotency-key")).toBeUndefined();
+  });
+
+  it("refuses a path value that could change the route, and a value that cannot be a query, without calling", async () => {
+    const cases: SkillInvocation[] = [
+      ...["..", ".", "", null, { a: 1 }, ["x"]].map((bad) =>
+        http({
+          method: "GET",
+          url: "https://api.sos.example.com/v1/services/{id}",
+          arguments: { id: bad },
+        }),
+      ),
+      http({ method: "GET", url: "https://x.example.com/{id}", arguments: {} }),
+      http({ method: "GET", url: "https://x.example.com/a", arguments: { filter: { a: 1 } } }),
+    ];
+    for (const c of cases) {
+      const { egress, invoker } = setup([respond(200, "{}")]);
+      const result = await invoker.invoke(c);
+      expect(result.outcome).toMatchObject({ ok: false, error: { code: "skill.error.schema" } });
+      expect(egress.requests).toHaveLength(0);
+    }
+  });
+
+  it("keeps the same message id on a retry and signs exactly what it sends", async () => {
+    const { egress, invoker } = setup([respond(503, "busy"), respond(200, "{}")]);
+    await invoker.invoke(http({ idempotent: true }));
+    expect(egress.requests.map((r) => header(r, "idempotency-key"))).toEqual(["msg-1", "msg-1"]);
+  });
+});
+
+describe("HttpSkillInvoker: the person's credential", () => {
+  const TOKEN = "1|person-token-abcdef";
+
+  it("sends it as a Bearer token on an http skill, and keeps it out of the body, the URL and the signature", async () => {
+    const { egress, invoker } = setup([respond(200, "{}")]);
+    await invoker.invoke(http({ bearerToken: TOKEN }));
+    const sent = egress.requests[0];
+    expect(header(sent, "authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(header(sent, "webhook-signature")).not.toContain(TOKEN);
+    expect(sent?.body).not.toContain(TOKEN);
+    expect(sent?.url).not.toContain(TOKEN);
+  });
+
+  it("never gives it to a webhook skill", async () => {
+    const { egress, invoker } = setup([respond(200, "{}")]);
+    await invoker.invoke(invocation({ kind: "webhook", bearerToken: TOKEN }));
+    expect(header(egress.requests[0], "authorization")).toBeUndefined();
+    expect(JSON.stringify(egress.requests)).not.toContain(TOKEN);
+  });
+
+  it("names a 401 as an authentication problem only when a credential was sent", async () => {
+    const withToken = setup([respond(401, '{"message":"Unauthenticated."}')]);
+    const a = await withToken.invoker.invoke(http({ bearerToken: TOKEN, idempotent: true }));
+    expect(a.outcome).toMatchObject({ ok: false, error: { code: "skill.error.auth_required" } });
+    expect(JSON.stringify(a)).not.toContain(TOKEN);
+    expect(withToken.egress.requests).toHaveLength(1);
+
+    const without = setup([respond(401, "no")]);
+    const b = await without.invoker.invoke(http());
+    expect(b.outcome).toMatchObject({ ok: false, error: { code: "skill.error.http" } });
+  });
+
+  it("does not leak it in a refused destination", async () => {
+    const { invoker } = setup([{ kind: "blocked", reason: "private address" }]);
+    const result = await invoker.invoke(http({ bearerToken: TOKEN, idempotent: true }));
+    expect(JSON.stringify(result)).not.toContain(TOKEN);
   });
 });

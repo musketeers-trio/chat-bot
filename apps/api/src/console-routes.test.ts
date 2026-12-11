@@ -5,6 +5,7 @@ import { asBotVersionId, asTenantId } from "@chatbot/domain";
 import {
   FakeClock,
   InMemoryConsoleStore,
+  InMemorySkillRegistry,
   InMemoryEventBus,
   InMemoryPersistence,
   InMemoryRunQueue,
@@ -47,6 +48,19 @@ async function setup() {
       hash: (secret) => `h:${Array.from(secret).reverse().join("")}`,
     },
     secrets: new AesGcmSecretBox(Buffer.alloc(32, 7).toString("base64")),
+    skills: {
+      registry: new InMemorySkillRegistry(),
+      secretGenerator: { generate: () => `whsec_${String((n += 1)).padStart(8, "0")}` },
+      invoker: {
+        invoke: () =>
+          Promise.resolve({
+            outcome: { ok: true as const, data: { id: 7 } },
+            status: 201,
+            durationMs: 5,
+            excerpt: '{"id":7}',
+          }),
+      },
+    },
     clock: new FakeClock(),
     ids,
   };
@@ -55,8 +69,9 @@ async function setup() {
     password: "password-root",
   });
   if (!root.ok) throw new Error("setup failed");
+  const persistence = new InMemoryPersistence();
   const app = buildApp({
-    persistence: new InMemoryPersistence(),
+    persistence,
     queue: new InMemoryRunQueue(),
     events: new InMemoryEventBus(),
     clock: new FakeClock(),
@@ -98,7 +113,15 @@ async function setup() {
     });
     return { userId: r.json.data.user.id as string, companyId: r.json.data.company.id as string };
   };
-  return { app, call, register, store, rootId: root.value.id };
+  return {
+    app,
+    call,
+    register,
+    store,
+    persistence,
+    secrets: consoleDeps.secrets,
+    rootId: root.value.id,
+  };
 }
 
 describe("auth", () => {
@@ -654,5 +677,200 @@ describe("provider key over HTTP", () => {
 
     expect((await call("DELETE", "/company/byok", { user: ana.userId })).json.data.byok).toBeNull();
     expect(await store.getByokSecret(ana.companyId)).toBeUndefined();
+  });
+});
+
+describe("skills", () => {
+  const body = {
+    slug: "update_service",
+    description:
+      "Updates a service. Use it when the person changes the address of a request they made. Do not use it to create one.",
+    url: "https://api.example.com/v1/services/{id}",
+    kind: "http",
+    method: "PUT",
+    auth: "user_token",
+    input_schema: {
+      type: "object",
+      additionalProperties: false,
+      properties: { id: { type: "string" }, address: { type: "string" } },
+      required: ["id", "address"],
+    },
+  };
+
+  async function approved() {
+    const w = await setup();
+    const ana = await w.register("Acme", "ana@acme.co");
+    const bob = await w.register("Nubex", "bob@nubex.co");
+    for (const c of [ana, bob]) {
+      await w.call("POST", `/companies/${c.companyId}/approve`, { user: w.rootId });
+    }
+    return { ...w, ana, bob };
+  }
+
+  it("creates, lists, updates, tests, rotates and deletes a skill, showing the secret only once", async () => {
+    const { call, ana } = await approved();
+    const created = await call("POST", "/skills", { user: ana.userId, body });
+    expect(created.status).toBe(201);
+    expect(created.json.data.secret).toMatch(/^whsec_/);
+    expect(created.json.data.skill).toMatchObject({
+      slug: "update_service",
+      kind: "http",
+      method: "PUT",
+      access: "write",
+      auth: "user_token",
+      version: 1,
+      enabled: true,
+      input_schema: body.input_schema,
+    });
+    const id = created.json.data.skill.id as string;
+
+    const list = await call("GET", "/skills", { user: ana.userId });
+    expect(list.json.data).toHaveLength(1);
+    expect(JSON.stringify(list.json)).not.toMatch(/whsec_|secret|sealed/i);
+
+    const updated = await call("PATCH", `/skills/${id}`, {
+      user: ana.userId,
+      body: { method: "PATCH", enabled: false },
+    });
+    expect(updated.json.data.skill).toMatchObject({ method: "PATCH", enabled: false, version: 2 });
+
+    const tested = await call("POST", `/skills/${id}/test`, {
+      user: ana.userId,
+      body: { arguments: { id: "1", address: "x" } },
+    });
+    expect(tested.json.data).toEqual({
+      ok: true,
+      status: 201,
+      duration_ms: 5,
+      message: '{"id":7}',
+    });
+
+    const rotated = await call("POST", `/skills/${id}/rotate-secret`, { user: ana.userId });
+    expect(rotated.json.data.secret).toMatch(/^whsec_/);
+    expect(rotated.json.data.secret).not.toBe(created.json.data.secret);
+    expect(JSON.stringify(rotated.json.data.skill)).not.toMatch(/whsec_|sealed/i);
+
+    expect((await call("DELETE", `/skills/${id}`, { user: ana.userId })).status).toBe(200);
+    expect((await call("GET", "/skills", { user: ana.userId })).json.data).toEqual([]);
+  });
+
+  it("shows whether a skill asks for confirmation, and refuses to switch it off for a write with the person's credential", async () => {
+    const { call, ana } = await approved();
+    const created = await call("POST", "/skills", { user: ana.userId, body });
+    expect(created.json.data.skill.confirm).toBe(true);
+    const off = await call("POST", "/skills", {
+      user: ana.userId,
+      body: { ...body, slug: "second_one", confirm: false },
+    });
+    expect([off.status, off.json.error?.code]).toEqual([422, "VALIDATION_FAILED"]);
+    const signed = await call("POST", "/skills", {
+      user: ana.userId,
+      body: { ...body, slug: "signed_one", auth: "none", confirm: false },
+    });
+    expect(signed.json.data.skill.confirm).toBe(false);
+  });
+
+  it("answers 422 for a skill that can never work, naming the field", async () => {
+    const { call, ana } = await approved();
+    const r = await call("POST", "/skills", {
+      user: ana.userId,
+      body: { ...body, url: "https://api.example.com/v1/{missing}" },
+    });
+    expect([r.status, r.json.error?.code]).toEqual([422, "VALIDATION_FAILED"]);
+  });
+
+  it("keeps a company's skills from another company and from an anonymous caller", async () => {
+    const { call, ana, bob } = await approved();
+    const created = await call("POST", "/skills", { user: ana.userId, body });
+    const id = created.json.data.skill.id as string;
+    expect((await call("GET", "/skills", { user: bob.userId })).json.data).toEqual([]);
+    for (const [method, url] of [
+      ["PATCH", `/skills/${id}`],
+      ["DELETE", `/skills/${id}`],
+      ["POST", `/skills/${id}/test`],
+      ["POST", `/skills/${id}/rotate-secret`],
+    ] as const) {
+      const r = await call(method, url, { user: bob.userId, body: {} });
+      expect([method, r.status]).toEqual([method, 404]);
+    }
+    const anon = await call("GET", "/skills");
+    expect(anon.status).toBe(401);
+  });
+});
+
+describe("the person's credential", () => {
+  const TOKEN = "1|person-token-abcdef";
+
+  async function stored(w: Awaited<ReturnType<typeof setup>>, conversationId: string) {
+    const found = await w.persistence.withTenant(asTenantId(uuidFor("t")), (r) =>
+      r.endUserCredentials.get(conversationId as never),
+    );
+    return found === undefined ? undefined : w.secrets?.open(found.sealed, conversationId);
+  }
+
+  it("keeps the credential sent when a conversation starts, sealed, and never shows it again", async () => {
+    const w = await setup();
+    const created = await w.call("POST", "/conversations", {
+      body: { end_user: { token: TOKEN } },
+    });
+    expect(created.status).toBe(201);
+    const id = created.json.data.id as string;
+    expect(JSON.stringify(created.json)).not.toContain(TOKEN);
+    expect(await stored(w, id)).toBe(TOKEN);
+    await w.call("POST", `/conversations/${id}/messages`, { body: { text: "hola" } });
+    for (const read of [`/conversations/${id}/messages`, `/conversations/${id}`]) {
+      expect(JSON.stringify((await w.call("GET", read)).json)).not.toContain(TOKEN);
+    }
+  });
+
+  it("replaces it with the one that comes with a message, and keeps it when a message brings none", async () => {
+    const w = await setup();
+    const id = (await w.call("POST", "/conversations", { body: { end_user: { token: TOKEN } } }))
+      .json.data.id as string;
+    await w.call("POST", `/conversations/${id}/messages`, { body: { text: "uno" } });
+    expect(await stored(w, id)).toBe(TOKEN);
+    const next = await w.call("POST", `/conversations/${id}/messages`, {
+      body: { text: "dos", end_user: { token: "2|second-token-xyz" } },
+    });
+    expect(next.status).toBe(202);
+    expect(JSON.stringify(next.json)).not.toContain("second-token");
+    expect(await stored(w, id)).toBe("2|second-token-xyz");
+  });
+
+  it("answers 422 naming the field, and changes nothing, for a credential that is not acceptable", async () => {
+    const w = await setup();
+    const id = (await w.call("POST", "/conversations", { body: { end_user: { token: TOKEN } } }))
+      .json.data.id as string;
+    const cases: [unknown, string][] = [
+      [{ token: "has spaces in it" }, "end_user.token"],
+      [{ token: 123 }, "end_user.token"],
+      [{}, "end_user.token"],
+      [{ token: "good-token-1234", expires_at: "not a date" }, "end_user.expires_at"],
+      [{ token: "good-token-1234", expires_at: "2001-01-01T00:00:00Z" }, "end_user.expires_at"],
+      ["a string", "end_user"],
+    ];
+    for (const [end_user, field] of cases) {
+      const r = await w.call("POST", `/conversations/${id}/messages`, {
+        body: { text: "hola", end_user },
+      });
+      expect([field, r.status, r.json.error?.code]).toEqual([field, 422, "VALIDATION_FAILED"]);
+      expect(JSON.stringify(r.json)).not.toContain("has spaces");
+    }
+    expect(await stored(w, id)).toBe(TOKEN);
+  });
+
+  it("works as before without one", async () => {
+    const w = await setup();
+    const created = await w.call("POST", "/conversations");
+    expect(created.status).toBe(201);
+    expect(await stored(w, created.json.data.id as string)).toBeUndefined();
+  });
+
+  it("is removed with the conversation", async () => {
+    const w = await setup();
+    const id = (await w.call("POST", "/conversations", { body: { end_user: { token: TOKEN } } }))
+      .json.data.id as string;
+    await w.call("DELETE", `/conversations/${id}`);
+    expect(await stored(w, id)).toBeUndefined();
   });
 });

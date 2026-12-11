@@ -96,13 +96,21 @@ describe("migrations", () => {
       "users",
     ];
     expect(tables.rows.map((t) => t.table_name).sort()).toEqual(
-      ["conversations", "items", "runs", "steps", ...platformTables].sort(),
+      [
+        "approvals",
+        "conversations",
+        "end_user_credentials",
+        "items",
+        "runs",
+        "steps",
+        ...platformTables,
+      ].sort(),
     );
     const columns = await db.query<{ table_name: string; is_nullable: string }>(
       `select table_name, is_nullable from information_schema.columns
        where table_schema = 'public' and column_name = 'tenant_id'`,
     );
-    expect(columns.rows).toHaveLength(4);
+    expect(columns.rows).toHaveLength(6);
     expect(columns.rows.every((c) => c.is_nullable === "NO")).toBe(true);
     await db.close();
   });

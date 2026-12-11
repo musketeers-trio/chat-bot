@@ -4,6 +4,7 @@ import {
   ok,
   transitionRun,
   isTerminalStatus,
+  type Approval,
   type Conversation,
   type ConversationId,
   type DomainError,
@@ -22,6 +23,9 @@ import type {
   ConversationRepository,
   ItemRepository,
   Persistence,
+  ApprovalRepository,
+  EndUserCredential,
+  EndUserCredentialRepository,
   RunPatch,
   RunRepository,
   StepRepository,
@@ -33,6 +37,8 @@ interface TenantData {
   items: Map<string, Item[]>;
   runs: Map<string, Run>;
   steps: Map<string, Step[]>;
+  credentials: Map<string, EndUserCredential>;
+  approvals: Map<string, Approval>;
 }
 
 const emptyTenant = (): TenantData => ({
@@ -40,6 +46,8 @@ const emptyTenant = (): TenantData => ({
   items: new Map(),
   runs: new Map(),
   steps: new Map(),
+  credentials: new Map(),
+  approvals: new Map(),
 });
 
 function copyTenant(data: TenantData): TenantData {
@@ -49,6 +57,8 @@ function copyTenant(data: TenantData): TenantData {
     items: new Map([...data.items].map(([k, v]) => [k, [...v]])),
     runs: new Map(data.runs),
     steps: new Map([...data.steps].map(([k, v]) => [k, [...v]])),
+    credentials: new Map(data.credentials),
+    approvals: new Map(data.approvals),
   };
 }
 
@@ -98,9 +108,13 @@ export class InMemoryPersistence implements Persistence {
         for (const run of [...data.runs.values()]) {
           if (run.conversationId !== id) continue;
           data.steps.delete(run.id);
+          for (const [key, approval] of data.approvals) {
+            if (approval.runId === run.id) data.approvals.delete(key);
+          }
           data.runs.delete(run.id);
         }
         data.items.delete(id);
+        data.credentials.delete(id);
         data.conversations.delete(id);
         return Promise.resolve();
       },
@@ -169,7 +183,45 @@ export class InMemoryPersistence implements Persistence {
       list: (runId) => Promise.resolve([...stepsOf(data, runId)]),
     };
 
-    return { tenantId, conversations, items, runs, steps };
+    const endUserCredentials: EndUserCredentialRepository = {
+      put: (conversationId, credential) => {
+        data.credentials.set(conversationId, credential);
+        return Promise.resolve();
+      },
+      get: (conversationId) => Promise.resolve(data.credentials.get(conversationId)),
+      delete: (conversationId) => {
+        data.credentials.delete(conversationId);
+        return Promise.resolve();
+      },
+    };
+
+    const approvalKey = (runId: string, callId: string): string => `${runId}\u0000${callId}`;
+    const approvals: ApprovalRepository = {
+      createIfAbsent: (approval) => {
+        const key = approvalKey(approval.runId, approval.callId);
+        const existing = data.approvals.get(key);
+        if (existing !== undefined) return Promise.resolve(existing);
+        data.approvals.set(key, approval);
+        return Promise.resolve(approval);
+      },
+      get: (runId, callId) => Promise.resolve(data.approvals.get(approvalKey(runId, callId))),
+      listByRun: (runId) =>
+        Promise.resolve(
+          [...data.approvals.values()]
+            .filter((a) => a.runId === runId)
+            .sort((a, b) => a.createdAt - b.createdAt),
+        ),
+      decide: (runId, callId, decision) => {
+        const key = approvalKey(runId, callId);
+        const found = data.approvals.get(key);
+        if (found?.status !== "pending") return Promise.resolve(undefined);
+        const decided: Approval = { ...found, ...decision };
+        data.approvals.set(key, decided);
+        return Promise.resolve(decided);
+      },
+    };
+
+    return { tenantId, conversations, items, runs, steps, endUserCredentials, approvals };
   }
 }
 

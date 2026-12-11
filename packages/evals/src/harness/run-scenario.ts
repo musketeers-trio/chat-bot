@@ -16,6 +16,7 @@ import {
 } from "@chatbot/domain";
 import {
   FakeClock,
+  FakeDigest,
   FakeSkillExecutor,
   InMemoryEventBus,
   InMemoryPersistence,
@@ -90,6 +91,7 @@ export async function runScenario(scenario: Scenario): Promise<ScenarioResult> {
     persistence,
     llm: new FakeLlmProvider(scenario.script),
     skills,
+    digest: new FakeDigest(),
     events,
     configurations,
     clock,

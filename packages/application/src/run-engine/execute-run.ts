@@ -2,6 +2,7 @@ import {
   ZERO_USAGE,
   asItemId,
   capLimits,
+  canonicalJson,
   domainError,
   evaluateStopCondition,
   isTerminalStatus,
@@ -480,22 +481,28 @@ async function runTools(ctx: Ctx, step: Step): Promise<RunOutcome | undefined> {
     );
 
     const definition = ctx.config.tools.find((t) => t.name === call.skill);
-    let outcome: ToolOutcome;
+    let outcome: ToolOutcome | undefined;
+    let approved = false;
     if (definition === undefined) {
       outcome = toolError(
         "skill.error.not_allowed",
         `The skill ${call.skill} is not allowed for this bot`,
       );
     } else if (definition.requiresApproval === true) {
-      return pauseForApproval(ctx, step.index, call);
-    } else if (await capReached(ctx, run.conversationId, call.skill)) {
-      outcome = toolError(
-        "skill.error.retry_cap_exceeded",
-        `The skill ${call.skill} failed too many times in this run`,
-      );
-    } else {
-      outcome = await executeTool(ctx, run, step.index, call);
+      const gate = await approvalGate(ctx, step.index, call);
+      if (gate.kind === "waiting") return gate.outcome;
+      if (gate.kind === "rejected") {
+        outcome = toolError("skill.error.rejected", `The person did not confirm ${call.skill}`);
+      } else {
+        approved = true;
+      }
     }
+    outcome ??= (await capReached(ctx, run.conversationId, call.skill))
+      ? toolError(
+          "skill.error.retry_cap_exceeded",
+          `The skill ${call.skill} failed too many times in this run`,
+        )
+      : await executeTool(ctx, run, step.index, call, approved);
 
     await appendItems(ctx, [[resultKey, { type: "tool_result", callId: call.callId, outcome }]]);
     await emitToolEvents(ctx, step.index, call, outcome);
@@ -516,6 +523,7 @@ async function executeTool(
   run: Run,
   stepIndex: number,
   call: ToolCallRequest,
+  approved: boolean,
 ): Promise<ToolOutcome> {
   const { deps, ref } = ctx;
   const span = deps.tracer.startSpan(
@@ -540,6 +548,7 @@ async function executeTool(
       callId: call.callId,
       skill: call.skill,
       arguments: call.arguments,
+      ...(approved ? { approved: true as const } : {}),
       idempotencyKey: stepIdempotencyKey(ref.runId, stepIndex, call.callId),
     });
     deps.meter.record({
@@ -623,22 +632,57 @@ function summarize(data: JsonValue): JsonValue {
   return json.length <= 500 ? data : `${json.slice(0, 500)}...`;
 }
 
-async function pauseForApproval(
+type ApprovalGate =
+  | { readonly kind: "approved" }
+  | { readonly kind: "rejected" }
+  | { readonly kind: "waiting"; readonly outcome: RunOutcome };
+
+/**
+ * A tool that needs confirmation runs only after a person approved this exact call. The approval
+ * is stored first (persist, then act) and the run pauses; a decision resumes it. Safe to reach
+ * twice: the approval and its event are idempotent, so a redelivered job just pauses again.
+ */
+async function approvalGate(
   ctx: Ctx,
   stepIndex: number,
   call: ToolCallRequest,
-): Promise<RunOutcome> {
-  const moved = await ctx.deps.persistence.withTenant(ctx.ref.tenantId, (r) =>
-    r.runs.transition(ctx.ref.runId, "in_progress", "require_action"),
+): Promise<ApprovalGate> {
+  const { deps, ref } = ctx;
+  const inputHash = deps.digest.sha256Hex(
+    canonicalJson({ arguments: call.arguments, skill: call.skill }),
   );
-  if (!moved.ok) return { kind: "lost_race" };
-  await ctx.deps.events.publish(
-    ctx.ref,
-    { type: "run.requires_action", stepIndex, callId: call.callId, skill: call.skill },
+  const approval = await deps.persistence.withTenant(ref.tenantId, (r) =>
+    r.approvals.createIfAbsent({
+      tenantId: ref.tenantId,
+      runId: ref.runId,
+      callId: call.callId,
+      skill: call.skill,
+      inputHash,
+      status: "pending",
+      createdAt: deps.clock.now(),
+    }),
+  );
+  if (approval.status === "approved") return { kind: "approved" };
+  if (approval.status === "rejected") return { kind: "rejected" };
+
+  const moved = await deps.persistence.withTenant(ref.tenantId, (r) =>
+    r.runs.transition(ref.runId, "in_progress", "require_action"),
+  );
+  if (!moved.ok) return { kind: "waiting", outcome: { kind: "lost_race" } };
+  await deps.events.publish(
+    ref,
+    {
+      type: "run.requires_action",
+      stepIndex,
+      callId: call.callId,
+      skill: call.skill,
+      arguments: call.arguments,
+      inputHash: approval.inputHash,
+    },
     `step:${String(stepIndex)}:requires-action:${call.callId}`,
   );
   ctx.log.info("run.requires_action", { stepIndex });
-  return { kind: "requires_action" };
+  return { kind: "waiting", outcome: { kind: "requires_action" } };
 }
 
 // --- endings ----------------------------------------------------------------------------------

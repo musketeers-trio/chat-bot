@@ -22,14 +22,17 @@ A key works while it is not revoked and the company is `approved`; otherwise eve
 Success: `{ "data": ..., "meta": { "request_id": "..." } }`.
 Error: `{ "error": { "code", "message", "details" }, "meta": { "request_id": "..." } }`. `code` is stable, `message` is for people and may change. Unknown routes use the same shape.
 
-| HTTP | `code`                | When                                                                                 |
-| ---- | --------------------- | ------------------------------------------------------------------------------------ |
-| 401  | `UNAUTHENTICATED`     | Missing, malformed, revoked or wrong key (all answer the same).                      |
-| 404  | `RESOURCE_NOT_FOUND`  | Unknown route or resource, or outside your company.                                  |
-| 409  | `CONFLICT`            | The name is already taken (skills).                                                  |
-| 422  | `VALIDATION_FAILED`   | Bad body. `details.fields` lists the failing fields; `details.problems` may explain. |
-| 429  | `RATE_LIMIT_EXCEEDED` | Reserved.                                                                            |
-| 500  | `INTERNAL_ERROR`      | Our fault. Retry later and quote `meta.request_id`.                                  |
+| HTTP | `code`                     | When                                                                                 |
+| ---- | -------------------------- | ------------------------------------------------------------------------------------ |
+| 401  | `UNAUTHENTICATED`          | Missing, malformed, revoked or wrong key (all answer the same).                      |
+| 404  | `RESOURCE_NOT_FOUND`       | Unknown route or resource, or outside your company.                                  |
+| 409  | `CONFLICT`                 | The name is already taken (skills).                                                  |
+| 409  | `APPROVAL_ALREADY_DECIDED` | A confirmation was already decided (see Confirmation before something changes).      |
+| 409  | `INVALID_STATE_TRANSITION` | You decided a call, but the run is not waiting any more (for example, cancelled).    |
+| 422  | `APPROVAL_INVALID`         | The `input_hash` is not the one of the call that is waiting.                         |
+| 422  | `VALIDATION_FAILED`        | Bad body. `details.fields` lists the failing fields; `details.problems` may explain. |
+| 429  | `RATE_LIMIT_EXCEEDED`      | Reserved.                                                                            |
+| 500  | `INTERNAL_ERROR`           | Our fault. Retry later and quote `meta.request_id`.                                  |
 
 Failures of the model do not come as HTTP errors: the run ends `failed` and carries the error (see Runs).
 
@@ -41,17 +44,17 @@ Failures of the model do not come as HTTP errors: the run ends `failed` and carr
 
 A conversation is the memory of one chat: the assistant sees all of it. Keep the `id` you receive. There is no list route for a company key.
 
-| Route                        | Body        | Answer                                                               |
-| ---------------------------- | ----------- | -------------------------------------------------------------------- |
-| `POST /conversations`        | none        | `201 { id, status, created_at }`                                     |
-| `PATCH /conversations/{id}`  | `{ title }` | `{ id, title }`. 1 to 120 characters.                                |
-| `DELETE /conversations/{id}` | none        | `{ id, deleted: true }`. Permanent: messages, runs and steps go too. |
+| Route                        | Body                                                                                    | Answer                                                                                                  |
+| ---------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `POST /conversations`        | none, or `{ end_user }` ([Acting as the person](#acting-as-the-person-who-is-chatting)) | `201 { id, status, title, created_at }`                                                                 |
+| `PATCH /conversations/{id}`  | `{ title }`                                                                             | `{ id, title }`. 1 to 120 characters.                                                                   |
+| `DELETE /conversations/{id}` | none                                                                                    | `{ id, deleted: true }`. Permanent: messages, runs, confirmations and the stored person's token go too. |
 
 ## Messages
 
 ### `POST /conversations/{id}/messages`
 
-Body `{ "text": "..." }`, 1 to 8000 characters, not blank. The model is never called inside this request: it queues a **run**. Answer `202`:
+Body `{ "text": "..." }`, 1 to 8000 characters, not blank. An optional `end_user` replaces the stored person's token ([Acting as the person](#acting-as-the-person-who-is-chatting)). The model is never called inside this request: it queues a **run**. Answer `202`:
 
 ```json
 {
@@ -72,28 +75,30 @@ A run is one execution of the assistant for one message.
 
 ```
 queued -> in_progress -> completed | failed | cancelled
+        in_progress <-> requires_action     (waiting for a person to confirm a call)
 ```
 
-`requires_action` exists in the contract (approval of a skill) and is not produced yet. Treat it as "not finished".
+`requires_action` means **not finished, waiting**: a skill with `confirm` asked for a person's confirmation (see [Confirmation before something changes](#confirmation-before-something-changes)). A run takes at most 10 steps and 120 seconds of working time; the time spent waiting for a confirmation does not count.
 
-| Route                    | Answer                                                                                                                                   |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /runs/{id}`         | `{ id, status, conversation_id, cancel_requested, error, created_at, started_at, finished_at }`                                          |
-| `POST /runs/{id}/cancel` | The run. Safe to call twice. A queued run is cancelled at once; a running one stops at its next safe point and keeps its partial answer. |
-| `GET /runs/{id}/events`  | Server-sent events (below).                                                                                                              |
+| Route                                                   | Answer                                                                                                                                                                       |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /runs/{id}`                                        | `{ id, status, conversation_id, cancel_requested, error, created_at, started_at, finished_at }`                                                                              |
+| `POST /runs/{id}/cancel`                                | The run. Safe to call twice. A queued run, or one waiting for a confirmation, is cancelled at once; a running one stops at its next safe point and keeps its partial answer. |
+| `GET /runs/{id}/approvals`, `POST /runs/{id}/approvals` | The calls waiting for a confirmation, and the decision on one. See [Confirmation before something changes](#confirmation-before-something-changes).                          |
+| `GET /runs/{id}/events`                                 | Server-sent events (below).                                                                                                                                                  |
 
 Closing the event stream never cancels a run. Only `cancel` does.
 
 A failed run has `error: { code, message, details? }`:
 
-| `error.code`               | Meaning                                                                          |
-| -------------------------- | -------------------------------------------------------------------------------- |
-| `LLM_NOT_CONFIGURED`       | No usable provider connected for your company. The platform's key is never used. |
-| `LLM_KEY_INVALID`          | The provider rejected your key.                                                  |
-| `LLM_QUOTA_EXCEEDED`       | Your provider's quota or rate limit.                                             |
-| `LLM_PROVIDER_UNAVAILABLE` | The provider is down or unreachable.                                             |
-| `RUN_LIMIT_EXCEEDED`       | `details.limit` is `max_steps` (10), `timeout` or `token_budget`.                |
-| `INTERNAL_ERROR`           | Our fault.                                                                       |
+| `error.code`               | Meaning                                                                                   |
+| -------------------------- | ----------------------------------------------------------------------------------------- |
+| `LLM_NOT_CONFIGURED`       | No usable provider connected for your company. The platform's key is never used.          |
+| `LLM_KEY_INVALID`          | The provider rejected your key.                                                           |
+| `LLM_QUOTA_EXCEEDED`       | Your provider's quota or rate limit.                                                      |
+| `LLM_PROVIDER_UNAVAILABLE` | The provider is down or unreachable.                                                      |
+| `RUN_LIMIT_EXCEEDED`       | `details.limit` is `max_steps` (10), `timeout` (120 s of working time) or `token_budget`. |
+| `INTERNAL_ERROR`           | Our fault.                                                                                |
 
 ### Events
 
@@ -106,22 +111,76 @@ A failed run has `error: { code, message, details? }`:
 
 Every `data` is JSON with `type` equal to the event name:
 
-| `event`                                          | Extra fields                                                                    |
-| ------------------------------------------------ | ------------------------------------------------------------------------------- |
-| `run.created`                                    | `bot_version_id`                                                                |
-| `run.step.started`                               | `step_index`                                                                    |
-| `message.delta`                                  | `step_index`, `text` (append it to the assistant's message)                     |
-| `tool_call.delta`                                | `step_index`, `call_id`, `arguments_fragment`                                   |
-| `tool_call.ready`                                | `step_index`, `call_id`, `skill`, `arguments`                                   |
-| `tool.result`                                    | `step_index`, `call_id`, `summary` (cut to 500 characters)                      |
-| `tool.error`                                     | `step_index`, `call_id`, `error: { code, message, details? }`                   |
-| `run.step.completed`                             | `step_index`, `usage`                                                           |
-| `usage`                                          | `usage: { input_tokens, output_tokens, cached_input_tokens, reasoning_tokens }` |
-| `error`                                          | `error: { code, message, fault, details? }`                                     |
-| `run.completed` / `run.failed` / `run.cancelled` | `status`                                                                        |
-| `done`                                           | `status`. Last event: close the stream.                                         |
+| `event`                                          | Extra fields                                                                                |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| `run.created`                                    | `bot_version_id`                                                                            |
+| `run.step.started`                               | `step_index`                                                                                |
+| `message.delta`                                  | `step_index`, `text` (append it to the assistant's message)                                 |
+| `tool_call.delta`                                | `step_index`, `call_id`, `arguments_fragment`                                               |
+| `tool_call.ready`                                | `step_index`, `call_id`, `skill`, `arguments`                                               |
+| `tool.result`                                    | `step_index`, `call_id`, `summary` (cut to 500 characters)                                  |
+| `tool.error`                                     | `step_index`, `call_id`, `error: { code, message, details? }`                               |
+| `run.requires_action`                            | `step_index`, `call_id`, `skill`, `arguments`, `input_hash` (**ask the person to confirm**) |
+| `run.step.completed`                             | `step_index`, `usage`                                                                       |
+| `usage`                                          | `usage: { input_tokens, output_tokens, cached_input_tokens, reasoning_tokens }`             |
+| `error`                                          | `error: { code, message, fault, details? }`                                                 |
+| `run.completed` / `run.failed` / `run.cancelled` | `status`                                                                                    |
+| `done`                                           | `status`. Last event: close the stream.                                                     |
 
-Also reserved: `run.requires_action`. Always ignore event names you do not know.
+While a run waits for a confirmation the stream stays open and continues after the decision. Always ignore event names you do not know. `arguments` keep the casing your skill declared.
+
+## Acting as the person who is chatting
+
+If your own API already knows who is calling (a token for each person), the assistant can call it **as that person**: your API applies that person's permissions, with nothing new to write on your side. It works with an **http skill** that has `"auth": "user_token"` (see [Skills](#skills)).
+
+Hand over the person's token when you open the conversation, or with any message:
+
+```bash
+curl -X POST $API/conversations -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"end_user":{"token":"1|abc...","expires_at":"2026-12-12T18:00:00Z"}}'
+
+curl -X POST $API/conversations/<conversation_id>/messages -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"text":"I need a plumber","end_user":{"token":"2|def..."}}'
+```
+
+| Field                 | Rule                                                                                                                                                                |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `end_user.token`      | 8 to 4096 visible characters, no spaces (a Sanctum, JWT or similar token). Any other `end_user` field (such as `id`) is accepted and ignored.                       |
+| `end_user.expires_at` | Optional. A date and time **with a zone**, in the future. The platform keeps the token until then, and **never longer than 24 hours** after it received it.         |
+| Renewing              | A new `end_user` on any message **replaces** the stored one. Send it whenever the person's token is renewed, so a long conversation never runs on an expired token. |
+| Errors                | `422 VALIDATION_FAILED` with `details.fields` `end_user`, `end_user.token` or `end_user.expires_at`. Nothing is stored and no run is created.                       |
+
+- The token is stored **encrypted**, tied to that conversation, and deleted with the conversation. It never appears in any answer, event or log.
+- It goes **only** to the HTTPS addresses of your own `user_token` skills. Never to a webhook skill, and never through a redirect.
+- With no token, an expired one, or when your API answers `401`, the assistant gets `skill.error.auth_required`, asks the person to sign in again, and the call is not made.
+
+Use a **short-lived token with limited abilities**, not an administrator's token.
+
+## Confirmation before something changes
+
+A skill with `confirm: true` does not run by itself: the run **stops** and waits for a person to confirm that exact call. It is **on by default for every write**, and cannot be turned off for a write that acts with the person's token. A read (`GET`) does not ask by default.
+
+1. The assistant decides to call a skill with some arguments.
+2. The run becomes `requires_action` and the stream sends `run.requires_action` with `call_id`, `skill`, the exact `arguments` and an `input_hash`. **Nothing has been sent to your API.**
+3. Your app shows the person what is about to happen and sends their answer.
+4. Approved: the call is made and the run continues. Rejected: the assistant is told the person did not confirm (`skill.error.rejected`) and answers accordingly.
+
+`GET /runs/{id}/approvals` lists what is waiting (for example after a page reload): `[ { call_id, skill, status, input_hash, arguments, created_at } ]`, with `status` `pending`, `approved` or `rejected`. Decide with:
+
+```bash
+curl -X POST $API/runs/<run_id>/approvals -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"call_id":"call-1","decision":"approve","input_hash":"<input_hash>"}'
+```
+
+`decision` is `"approve"` or `"reject"`; all three fields are required (`422` names the missing one). It answers `200 { run, approval }` with the run back in `in_progress` and `approval: { call_id, skill, status, input_hash, decided_at, decided_by }`.
+
+- **Send back the `input_hash` you were given.** It ties the decision to those exact arguments; another value is `422 APPROVAL_INVALID` and decides nothing.
+- A call is decided **once**. A second answer, even the opposite one, is `409 APPROVAL_ALREADY_DECIDED`.
+- Keep the **same stream open**: the run continues on it after the decision.
+- `decided_by` records who: `company:<id>` for your key (or `user:<id>` for a person on your team in the console).
+- A waiting run waits until it is decided or cancelled. There is no expiry yet. Several confirmations in one run come one after another.
+
+Show the person the arguments in plain words, not as JSON, and make rejecting as easy as approving.
 
 ## AI provider (BYOK)
 
@@ -241,31 +300,46 @@ The catalog itself only grows: models are never removed from it, because older a
 
 A skill is one capability of your own app that the assistant may call. These routes work with your API key and from the Musk console, and both see the same skills.
 
-| Route                             | Body                                                                               | Answer                                                                           |
-| --------------------------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `GET /skills`                     | none                                                                               | `[ skill ]` ordered by `slug`                                                    |
-| `POST /skills`                    | `slug`, `description`, `url`, `input_schema`, optional `timeout_ms`, `idempotent`  | `201 { skill, secret, advice }`. **`secret` is shown once.**                     |
-| `PATCH /skills/{id}`              | any of `description`, `url`, `input_schema`, `timeout_ms`, `idempotent`, `enabled` | `{ skill, advice }`                                                              |
-| `DELETE /skills/{id}`             | none                                                                               | `{ id, deleted: true }`                                                          |
-| `POST /skills/{id}/rotate-secret` | none                                                                               | `{ skill, secret }`. The old secret stops working at once.                       |
-| `POST /skills/{id}/test`          | `{ arguments }`                                                                    | `{ ok, status, duration_ms, message }`. Sends a signed call with `mode: "test"`. |
+There are **two kinds**:
+
+|                       | **http skill** (`kind: "http"`)                                 | **webhook skill** (`kind: "webhook"`, the default)          |
+| --------------------- | --------------------------------------------------------------- | ----------------------------------------------------------- |
+| What it is            | A normal call to an API you already have                        | A signed `POST` to an address you build for the platform    |
+| Code on your side     | None, if your API already does what you need                    | A small handler that checks the signature and answers       |
+| Method                | `GET`, `POST`, `PUT`, `PATCH` or `DELETE`                       | Always `POST`                                               |
+| Arguments go in       | The path (`{id}`), the query (`GET`, `DELETE`) or the JSON body | A JSON envelope that also carries ids and the skill version |
+| Can act as the person | **Yes** (`auth: "user_token"`)                                  | No, never                                                   |
+
+| Route                             | Body                                                                                                                             | Answer                                                                                                 |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `GET /skills`                     | none                                                                                                                             | `[ skill ]` ordered by `slug`                                                                          |
+| `POST /skills`                    | `slug`, `description`, `url`, `input_schema`; optional `kind`, `method`, `access`, `auth`, `confirm`, `timeout_ms`, `idempotent` | `201 { skill, secret, advice }`. **`secret` is shown once.**                                           |
+| `PATCH /skills/{id}`              | any of `description`, `url`, `method`, `access`, `auth`, `confirm`, `input_schema`, `timeout_ms`, `idempotent`, `enabled`        | `{ skill, advice }`                                                                                    |
+| `DELETE /skills/{id}`             | none                                                                                                                             | `{ id, deleted: true }`                                                                                |
+| `POST /skills/{id}/rotate-secret` | none                                                                                                                             | `{ skill, secret }`. The old secret stops working at once.                                             |
+| `POST /skills/{id}/test`          | `{ arguments }`                                                                                                                  | `{ ok, status, duration_ms, message }`. Sends **one real**, signed call (`mode: "test"` in a webhook). |
 
 Creating, changing, rotating and testing need the company to be `approved` (`422` otherwise).
 
 ### The skill object
 
-| Field                      | Type    | Meaning                                                                                                     |
-| -------------------------- | ------- | ----------------------------------------------------------------------------------------------------------- |
-| `id`                       | uuid    |                                                                                                             |
-| `slug`                     | string  | `^[a-z][a-z0-9_]{1,63}$`, no `__`. Unique per company, immutable. It is the tool name the model sees.       |
-| `description`              | string  | 10 to 2000 characters. The model reads it to decide when to call the skill. `advice` suggests improvements. |
-| `url`                      | string  | `https` only, at most 2048 characters, no user or password, a public address. Checked again on every call.  |
-| `input_schema`             | object  | The arguments, in the strict subset below (at most 16 KiB).                                                 |
-| `timeout_ms`               | integer | 1000 to 30000. Default 5000.                                                                                |
-| `idempotent`               | boolean | `true` allows one retry after a timeout, a connection failure or a 5xx. Default `false`.                    |
-| `enabled`                  | boolean | A disabled skill is never offered to the model.                                                             |
-| `version`                  | integer | Goes up when description, url, schema, timeout or `idempotent` change. Not when only `enabled` changes.     |
-| `created_at`, `updated_at` | string  | ISO-8601.                                                                                                   |
+| Field                      | Type    | Meaning                                                                                                                                                 |
+| -------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                       | uuid    |                                                                                                                                                         |
+| `slug`                     | string  | `^[a-z][a-z0-9_]{1,63}$`, no `__`. Unique per company, immutable. It is the tool name the model sees.                                                   |
+| `description`              | string  | 10 to 2000 characters. The model reads it to decide when to call the skill. `advice` suggests improvements.                                             |
+| `url`                      | string  | `https` only, at most 2048 characters, no user or password, a public address. Checked again on every call. An http skill may have `{name}` in the path. |
+| `kind`                     | string  | `webhook` (default) or `http`. Immutable.                                                                                                               |
+| `method`                   | string  | `POST` for a webhook. For http: `GET`, `POST` (default), `PUT`, `PATCH`, `DELETE`.                                                                      |
+| `access`                   | string  | `read` or `write`. Default `read` for `GET`, `write` otherwise. Say `read` for a search that uses `POST`.                                               |
+| `auth`                     | string  | `none` (default) or `user_token` (http only): the call carries the person's token.                                                                      |
+| `confirm`                  | boolean | Ask the person before each call. Default **on for a `write`**, off for a `read`. Cannot be off for a write with `user_token`.                           |
+| `input_schema`             | object  | The arguments, in the strict subset below (at most 16 KiB).                                                                                             |
+| `timeout_ms`               | integer | 1000 to 30000. Default 5000.                                                                                                                            |
+| `idempotent`               | boolean | `true` allows one retry after a timeout, a connection failure or a 5xx. Default `false`.                                                                |
+| `enabled`                  | boolean | A disabled skill is never offered to the model.                                                                                                         |
+| `version`                  | integer | Goes up when description, url, method, access, `auth`, `confirm`, schema, timeout or `idempotent` change. Not when only `enabled` changes.              |
+| `created_at`, `updated_at` | string  | ISO-8601.                                                                                                                                               |
 
 The signing secret is never part of the object, not even sealed. A company may have 50 skills.
 
@@ -288,13 +362,33 @@ The signing secret is never part of the object, not even sealed. A company may h
 - Types: `string`, `number`, `integer`, `boolean`, `object`, `array` (with `items`). Keywords allowed: `type`, `description`, `enum` (1 to 50 values), `items`, `properties`, `required`, `additionalProperties`. Anything else (`$ref`, `oneOf`, `pattern`, ...) is refused.
 - Violations answer `422 VALIDATION_FAILED` with `details.fields: ["input_schema"]` and `details.problems`.
 
+> A webhook skill's `access` defaults to `write`, so it **asks for confirmation by default**. Register it with `"confirm": false` if it should run without asking.
+
 ### Validation errors
 
-`422 VALIDATION_FAILED`, `details.fields[0]` is one of `slug`, `description`, `url`, `input_schema`, `timeout_ms`, `arguments`, `idempotent`, `enabled`, `company`. A taken `slug` answers `409 CONFLICT`.
+`422 VALIDATION_FAILED`, `details.fields[0]` is one of `slug`, `description`, `url`, `kind`, `method`, `access`, `auth`, `confirm`, `input_schema`, `timeout_ms`, `arguments`, `idempotent`, `enabled`, `company`. A taken `slug` answers `409 CONFLICT`. Rules that tie the pieces together: a webhook is always `POST` and its URL has no `{placeholders}`; `user_token` is only for an http skill; a `{name}` in an http URL must be a **required, non-null** argument of the schema; `GET` and `DELETE` send the other arguments as a query, so their schema may only hold plain values and lists of them; a write with `user_token` cannot have `confirm: false`.
 
 ## What your server receives
 
-For each call the assistant makes, an HTTPS `POST` to the skill's `url`.
+For each call the assistant makes, an HTTPS request to the skill's `url`.
+
+### From an http skill
+
+The platform builds a normal REST call from the arguments the assistant gave:
+
+| Part                                          | Where it goes                                                                                 |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `{name}` in the `url`                         | The argument of that name, URL-encoded. An empty value, `.` or `..` is refused.               |
+| The other arguments of a `GET` or `DELETE`    | The **query**. Lists repeat (`tags=a&tags=b`), `null` is left out.                            |
+| The other arguments of `POST`, `PUT`, `PATCH` | The **JSON body**. Optional arguments left empty arrive as `null`: read `null` as "not sent". |
+
+For example, `url` `https://api.yourcompany.com/v1/properties/{property_id}/services`, method `POST`, with `property_id: "p-7"` and `description: "Roof leak"` becomes `POST /v1/properties/p-7/services` with the body `{"description":"Roof leak"}`. The assistant **chains** skills by itself (it looks a property up, reads the id, then creates the service): register both.
+
+Headers: `Content-Type` and `Accept: application/json`; `Authorization: Bearer <token>` only with `auth: "user_token"`; `Idempotency-Key` on every `POST` (the same value on a retry, so a retry does not create twice); and the signature headers below (optional to check on an http skill).
+
+### From a webhook skill
+
+An HTTPS `POST`.
 
 Headers: `Content-Type: application/json`, `webhook-id`, `webhook-timestamp`, `webhook-signature`.
 
@@ -318,7 +412,7 @@ Headers: `Content-Type: application/json`, `webhook-id`, `webhook-timestamp`, `w
 | `conversation_id`, `run_id` | Correlation. Absent in a console test.                                                 |
 | `mode`                      | `live`, or `test` for a call made with `POST /skills/{id}/test`.                       |
 
-There is no end-user identity in the body yet. Read the body tolerantly and ignore fields you do not know.
+The webhook never carries the person's identity or token: for that use an http skill with `auth: "user_token"`. Read the body tolerantly and ignore fields you do not know.
 
 ### Signature (Standard Webhooks)
 
@@ -347,28 +441,78 @@ export function verify(secret, headers, rawBody) {
 
 ### What to answer
 
-| Your answer               | The assistant is told                                                                                  | Retried?                   |
-| ------------------------- | ------------------------------------------------------------------------------------------------------ | -------------------------- |
-| `2xx`, JSON body          | That JSON. Read up to 64 KiB; a longer answer is cut and delivered as `{ "truncated": true, "text" }`. | no                         |
-| `2xx`, plain text         | The text.                                                                                              | no                         |
-| `2xx`, empty              | `null`.                                                                                                | no                         |
-| `4xx`                     | `skill.error.http`, `details: { reason: "client_error", status, body }` (start of your answer).        | never                      |
-| `3xx`                     | `skill.error.http`, `reason: "redirect"`. Redirects are never followed.                                | never                      |
-| `5xx`                     | `skill.error.http`, `reason: "server_error"`.                                                          | once, only if `idempotent` |
-| No answer in `timeout_ms` | `skill.error.timeout`.                                                                                 | once, only if `idempotent` |
-| Connection failed         | `skill.error.http`, `reason: "network"`.                                                               | once, only if `idempotent` |
+| Your answer                                | The assistant is told                                                                                  | Retried?                   |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------ | -------------------------- |
+| `2xx`, JSON body                           | That JSON. Read up to 64 KiB; a longer answer is cut and delivered as `{ "truncated": true, "text" }`. | no                         |
+| `2xx`, plain text                          | The text.                                                                                              | no                         |
+| `2xx`, empty                               | `null`.                                                                                                | no                         |
+| `401` (http skill with the person's token) | `skill.error.auth_required`: the assistant asks the person to sign in again.                           | never                      |
+| other `4xx`                                | `skill.error.http`, `details: { reason: "client_error", status, body }` (start of your answer).        | never                      |
+| `3xx`                                      | `skill.error.http`, `reason: "redirect"`. Redirects are never followed.                                | never                      |
+| `5xx`                                      | `skill.error.http`, `reason: "server_error"`.                                                          | once, only if `idempotent` |
+| No answer in `timeout_ms`                  | `skill.error.timeout`.                                                                                 | once, only if `idempotent` |
+| Connection failed                          | `skill.error.http`, `reason: "network"`.                                                               | once, only if `idempotent` |
 
-Other errors the assistant can receive without any call being made: `skill.error.schema` (arguments do not fit the schema, `details.direction` is `input`), `skill.error.blocked` (the address is not allowed), `skill.error.unknown` (the skill was removed or disabled mid-run). A failing skill never fails the run: the assistant reads the error as data and decides what to say. The request body is limited to 64 KiB.
+Other errors the assistant can receive without any call being made: `skill.error.schema` (arguments do not fit the schema, `details.direction` is `input`), `skill.error.blocked` (the address is not allowed), `skill.error.unknown` (the skill was removed or disabled mid-run), `skill.error.auth_required` (the person's token is missing or expired, see Acting as the person), `skill.error.approval_required` (a safety net: a skill that needs confirmation did not get one) and `skill.error.rejected` (the person did not confirm). A failing skill never fails the run: the assistant reads the error as data and decides what to say. The request body is limited to 64 KiB.
 
 ### Outbound traffic rules
 
 Calls leave through one safe client: HTTPS only, the name is resolved on **every** call and every address (A and AAAA) must be public, the connection goes to the address that was checked, redirects are not followed. Private, loopback, link-local and cloud-metadata addresses are refused even if the URL was accepted at registration.
 
+## Example: create a service as the person
+
+Two http skills let the assistant find a property by its code and then create a service for it, **as the person who is chatting**, after they confirm.
+
+```json
+{
+  "slug": "find_property",
+  "description": "Finds a property by its code and returns its id. Use it before creating a service, when the person gives a code such as ABC-123. Do not use it to create anything.",
+  "url": "https://api.yourcompany.com/v1/properties/search",
+  "kind": "http",
+  "method": "GET",
+  "auth": "user_token",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": { "code": { "type": "string" } },
+    "required": ["code"]
+  }
+}
+```
+
+```json
+{
+  "slug": "create_service",
+  "description": "Creates a service for a property. Use it when the person asks for a service and you already know the property id (use find_property first) and what they need. Do not use it to change an existing service.",
+  "url": "https://api.yourcompany.com/v1/properties/{property_id}/services",
+  "kind": "http",
+  "method": "POST",
+  "auth": "user_token",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": { "property_id": { "type": "string" }, "description": { "type": "string" } },
+    "required": ["property_id", "description"]
+  }
+}
+```
+
+Then your server:
+
+1. `POST /conversations` with `{"end_user":{"token":"<the person's token>"}}`.
+2. `POST /conversations/{id}/messages` with the person's text, and follow `/runs/{id}/events`.
+3. On `run.requires_action`, show the person "Create a service for property p-7: Roof leak?" and send their answer to `POST /runs/{id}/approvals` with the `input_hash`.
+4. Your API receives `POST /v1/properties/p-7/services` with `Authorization: Bearer <the person's token>`, and the assistant tells the person the result.
+
 ## Current limits
 
-- A skill runs as soon as the assistant decides to call it. There is no human approval step yet.
+- A confirmation has no expiry, and you cannot choose per skill who may confirm: a waiting run waits until it is decided or cancelled.
+- There is no fixed credential for a skill (an API key header, a renewing token): only the person's token. A skill that needs another credential must be a webhook.
+- Skills cannot be imported from an OpenAPI file; register each one.
+- The person's token is kept at most 24 hours and sent only to `user_token` http skills.
 - Any active key of the company can manage its skills (no per-key scopes).
 - A rotated secret replaces the old one immediately.
+- The **test** call is a real call: it never carries a person's token (a `user_token` skill usually answers `401`), it is not retried and it does not ask for confirmation.
 - The assistant uses at most 10 steps per run.
 - Company rules and limits saved in the console are not yet applied to answers.
 - Only Google (Gemini) provider keys can answer today.

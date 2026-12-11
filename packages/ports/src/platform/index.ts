@@ -9,3 +9,9 @@ export interface Clock {
 export interface IdGenerator {
   next(): string;
 }
+
+/** A cryptographic digest. `domain` and `application` have no Node globals, so it is a port. */
+export interface Digest {
+  /** SHA-256 of the text as UTF-8, in lower-case hex. */
+  sha256Hex(text: string): string;
+}

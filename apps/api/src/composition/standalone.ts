@@ -4,6 +4,7 @@ import {
   createByokResolver,
   scripts,
 } from "@chatbot/adapters-llm";
+import { NodeDigest } from "@chatbot/adapters-crypto";
 import { HttpSkillExecutor, createRunTools } from "@chatbot/adapters-skills";
 import { createNoopTracer, createOtelMeter } from "@chatbot/adapters-observability";
 import { MemoryEventBus, createCompanyOfRun } from "@chatbot/adapters-persistence";
@@ -24,7 +25,7 @@ import type { FastifyInstance } from "fastify";
 import { buildApp, type ApiConfig } from "../app";
 import type { ApiRuntimeConfig } from "../config";
 
-/** MVP has no skills: any call the model attempts is a tool error, handed back as data. */
+/** Without accounts and a secrets key there are no skills: a call is a tool error, handed back as data. */
 const noSkills: SkillExecutor = {
   execute: () =>
     Promise.resolve({
@@ -86,6 +87,7 @@ export function createStandalone(deps: StandaloneDeps): StandaloneRuntime {
             registry: deps.console.skills.registry,
             secrets: deps.console.secrets,
             invoker: deps.console.skills.invoker,
+            clock: deps.clock,
           }),
           resolveTools: createRunTools({ companyOf, registry: deps.console.skills.registry }),
         };
@@ -98,12 +100,13 @@ export function createStandalone(deps: StandaloneDeps): StandaloneRuntime {
       : {
           resolveLlm: createByokResolver({
             store: deps.console.store,
+            companyOf,
             ...(deps.console.secrets === undefined ? {} : { secrets: deps.console.secrets }),
             platform: deps.llm,
-            companyOf,
           }),
         }),
     ...(skills ?? { skills: noSkills }),
+    digest: new NodeDigest(),
     events,
     configurations,
     clock: deps.clock,

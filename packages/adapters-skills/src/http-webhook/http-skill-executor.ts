@@ -1,5 +1,7 @@
 import { argumentProblems } from "@chatbot/domain";
+import type { Run } from "@chatbot/domain";
 import type {
+  Clock,
   CompanyOfRun,
   Persistence,
   SecretBox,
@@ -17,6 +19,11 @@ export interface HttpSkillExecutorDeps {
   /** Opens the skills' sealed signing secrets. The skill id is the associated data. */
   readonly secrets: SecretBox;
   readonly invoker: SkillInvoker;
+  /**
+   * Tells whether the person's credential has expired. Without it a credential is never used: a
+   * skill that acts as the person then answers that the session is missing.
+   */
+  readonly clock?: Clock;
 }
 
 /**
@@ -62,9 +69,38 @@ export class HttpSkillExecutor implements SkillExecutor {
       };
     }
 
+    // The run engine pauses for the person's confirmation and says so with `approved`. A skill that
+    // needs it never runs without that, even if its definition changed after the run began.
+    if (skill.confirm && call.approved !== true) {
+      return {
+        ok: false,
+        error: {
+          code: "skill.error.approval_required",
+          message: `The skill "${skill.slug}" needs the person's confirmation before it runs`,
+        },
+      };
+    }
+
+    let bearerToken: string | undefined;
+    if (skill.auth === "user_token") {
+      bearerToken = await this.openCredential(call, run);
+      if (bearerToken === undefined) {
+        return {
+          ok: false,
+          error: {
+            code: "skill.error.auth_required",
+            message: "The person's session is missing or has expired. Ask them to sign in again.",
+          },
+        };
+      }
+    }
+
     const secret = this.deps.secrets.open(skill.sealedSecret, skill.id);
     const result = await this.deps.invoker.invoke({
       url: skill.url,
+      kind: skill.kind,
+      method: skill.method,
+      ...(bearerToken === undefined ? {} : { bearerToken }),
       timeoutMs: skill.timeoutMs,
       idempotent: skill.idempotent,
       secret,
@@ -78,5 +114,21 @@ export class HttpSkillExecutor implements SkillExecutor {
       conversationId: run.conversationId,
     });
     return result.outcome;
+  }
+
+  /** The person's credential for the run's conversation, in the clear, or `undefined` if unusable. */
+  private async openCredential(call: SkillCall, run: Run): Promise<string | undefined> {
+    const { clock } = this.deps;
+    if (clock === undefined) return undefined;
+    const stored = await this.deps.persistence.withTenant(call.tenantId, (r) =>
+      r.endUserCredentials.get(run.conversationId),
+    );
+    if (stored === undefined || stored.expiresAt <= clock.now()) return undefined;
+    try {
+      // Sealed for this conversation only: a credential copied from another one does not open.
+      return this.deps.secrets.open(stored.sealed, run.conversationId);
+    } catch {
+      return undefined;
+    }
   }
 }

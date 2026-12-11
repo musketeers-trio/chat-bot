@@ -4,7 +4,7 @@
 
 For the people at a company that wants to use the assistant, and for the Musk team that approves it. This describes what works **today**. Anything that does not work yet is marked **Not available yet**, so nobody builds on it by mistake.
 
-There are two ways to use it: the **console** (a web app, for people) and the **API** (for your own app or server, with your API key).
+There are two ways to use it: the **console** (a web app, for people) and the **API** (for your own app or server, with your API key). This guide covers the console and getting started; everything about the API is in [api-reference.md](api-reference.md).
 
 `<console>` below is the address of the web console (the front).
 
@@ -17,7 +17,7 @@ There are two ways to use it: the **console** (a web app, for people) and the **
 4. Connect your AI provider (Google today)
 5. Set rules and limits (saved; not enforced yet)
 6. Try the chat       ->  <console>/
-7. Call the API from your app with your key
+7. Call the API from your app with your key  ->  api-reference.md
 ```
 
 ## 1. Sign up
@@ -148,7 +148,11 @@ curl -X POST "https://<api>/api/v1/skills" \
 
 Also `GET /skills`, `PATCH /skills/{id}` (change anything, or `{"enabled": false}`), `DELETE /skills/{id}`, `POST /skills/{id}/rotate-secret` and `POST /skills/{id}/test`. The full list and the schema rules are in [frontend-integration.md](frontend-integration.md). Treat the key like a password: anyone who holds it can point your skills at another address.
 
-### What your server receives
+### Skills that call the API you already have (`http`)
+
+A skill can also be a plain call to an API you already have, with no new code on your side: register it with `"kind": "http"`, a `method`, and `{name}` placeholders in the address (for example `https://api.tuapp.com/v1/properties/{property_id}/services`). The arguments go in the path, the query (`GET`, `DELETE`) or the JSON body. With `"auth": "user_token"` the call carries the person's own token. The fields, the rules and a full example (find a property, then create a service as the person, after they confirm) are in [api-reference.md](api-reference.md), section "Skills".
+
+### What your server receives (a webhook skill)
 
 An HTTPS `POST` with `Content-Type: application/json` and this body:
 
@@ -201,62 +205,22 @@ export function verify(secret, headers, rawBody) {
 
 ### Limits you should know about
 
-- **No approval step yet.** The assistant runs a skill as soon as it decides to, without asking the person. Validate everything on your server and avoid actions that cannot be undone. Human approval before a sensitive skill is the next planned step.
-- The body carries no end-user identity yet, so your server cannot tell which of your customers is chatting.
+- **A skill runs as soon as the assistant decides to call it, unless it asks for confirmation.** A skill that writes (any method but `GET`) asks the person to confirm each call by default; the run waits until your app approves or rejects it. See "Confirmation before something changes" in [api-reference.md](api-reference.md).
+- **A webhook skill never knows who is chatting.** To act **as the person** (your API applies that person's own permissions), register an **http skill** with `"auth": "user_token"` and hand over the person's token with each conversation (`end_user.token`). See "Acting as the person who is chatting" in [api-reference.md](api-reference.md).
 - A new secret replaces the old one immediately (no overlap period).
 - Your rules and limits (section 5) are still not applied to the answers.
 - Calls leave the platform through one safe client: HTTPS only, the address is resolved and checked on **every** call, the connection goes to the checked address and redirects are not followed. A private or internal address is refused at call time even if it was accepted at registration.
 
 ## 7. Call the API from your app
 
-Your server talks to the API with the key from section 3. The API address is `https://<api>/api/v1` (`<api>` is the backend's address; the Musk team gives it to you).
+Your server talks to the API with the key from section 3, as a Bearer token: `Authorization: Bearer mk_live_...`. The API address is `https://<api>/api/v1` (the Musk team gives it to you).
 
-```bash
-export API=https://<api>/api/v1
-export KEY=mk_live_...           # your key, kept on your server
+The full reference is in **[api-reference.md](api-reference.md)**: the routes, the live event stream, errors, acting as the person who is chatting, confirmations before something changes, and **skills** (letting the assistant look things up or act in your system, including calling the API you already have).
 
-# 1. Open a conversation. Keep the id: the assistant remembers the whole conversation by it.
-curl -X POST $API/conversations -H "Authorization: Bearer $KEY"
-#    -> 201 { "data": { "id": "<conversation_id>", ... } }
+Two things to know from here:
 
-# 2. Send a message. The answer is produced in the background, so this returns at once.
-curl -X POST $API/conversations/<conversation_id>/messages \
-  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"text":"Hola, ¿qué puedes hacer?"}'
-#    -> 202 { "data": { "run": { "id": "<run_id>", "status": "queued" }, ... } }
-
-# 3a. Read the answer as it is written (server-sent events).
-curl -N $API/runs/<run_id>/events -H "Authorization: Bearer $KEY"
-
-# 3b. Or poll until the run is "completed" or "failed", then read the messages.
-curl $API/runs/<run_id> -H "Authorization: Bearer $KEY"
-curl $API/conversations/<conversation_id>/messages -H "Authorization: Bearer $KEY"
-```
-
-Other routes you can use with your key: `POST /runs/<run_id>/cancel`, `PATCH /conversations/<id>` (title) and `DELETE /conversations/<id>` (permanent). The event stream and the message format are described in [frontend-integration.md](frontend-integration.md) sections 3 to 5.
-
-What to expect:
-
-- **Your data is yours.** A key only reaches the conversations opened with your company's keys. Another company's conversation id answers `404`.
-- **Console routes are closed to keys.** Sign-in, users, companies, keys and settings answer `404` with an API key.
-- **No conversation list.** Keep the ids you create. Listing is a console feature.
-- **A failed run is not an HTTP error.** The `POST .../messages` call succeeds; the run ends with `status: "failed"` and an `error`:
-
-| `error.code`               | Meaning                                                  | What to do                                    |
-| -------------------------- | -------------------------------------------------------- | --------------------------------------------- |
-| `LLM_NOT_CONFIGURED`       | No usable provider connected, or it is not supported yet | Connect a Google key in **Tu IA** (section 4) |
-| `LLM_KEY_INVALID`          | Your provider rejected your key                          | Replace the key in **Tu IA**                  |
-| `LLM_QUOTA_EXCEEDED`       | Your provider says you ran out of quota                  | Check your plan with the provider             |
-| `LLM_PROVIDER_UNAVAILABLE` | The provider could not be reached                        | Retry later                                   |
-| `RUN_LIMIT_EXCEEDED`       | The run hit a safety limit                               | Shorten the request                           |
-
-HTTP errors on the calls themselves:
-
-| Status | When                                                                                      |
-| ------ | ----------------------------------------------------------------------------------------- |
-| `401`  | The key is missing, wrong, revoked, or your company is not active (suspended or pending). |
-| `404`  | The conversation or run does not exist **for your company**.                              |
-| `422`  | The message is empty or longer than 8000 characters.                                      |
+- **Your data is yours.** A key only reaches the conversations opened with your company's keys. Another company's id answers `404`. Sign-in, users, companies and rules are console routes and answer `404` with a key.
+- **A key can also set the company up**: your AI provider (`/company/byok`, `/models`) and your skills (`/skills`), so you can do it from your own systems (section 6b).
 
 ## 8. For the Musk team
 
@@ -267,6 +231,14 @@ In the admin panel:
 - **Keys**: issue or revoke a key for any approved company.
 - **Actividad**: the log of every one of these actions.
 - Anyone can change their own password with the key icon in the header.
+
+Server settings that skills and a person's token need:
+
+| Setting                                 | Why                                                                                                                                                                                 |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SECRETS_KEK` (32 random bytes, base64) | Encrypts provider keys, the skills' signing secrets and people's tokens. **Without it skills cannot be saved and none is offered.** The API and the worker need the **same** value. |
+| The worker must reach the internet      | The worker (or the single process in standalone mode) calls the companies' HTTPS addresses. A proxy must allow them.                                                                |
+| Database migrations                     | Skills and confirmations need migrations `0006` to `0011`. Run `pnpm db:migrate` before starting (see [frontend-integration.md](frontend-integration.md) section 9).                |
 
 ## Quick answers
 
@@ -283,4 +255,4 @@ In the admin panel:
 
 ## Technical reference
 
-The HTTP routes behind the console are in [frontend-integration.md](frontend-integration.md).
+The company API is in [api-reference.md](api-reference.md). The HTTP routes behind the console are in [frontend-integration.md](frontend-integration.md).

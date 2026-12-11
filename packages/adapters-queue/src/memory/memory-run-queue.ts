@@ -10,6 +10,10 @@ export interface MemoryRunQueueOptions {
   readonly keepFinished?: number;
 }
 
+/** The first job of a run is its run id. A resume adds its key, so it is not taken for a duplicate. */
+const jobIdOf = (job: RunJob): string =>
+  job.resumeKey === undefined ? job.runId : `${job.runId}_resume_${job.resumeKey}`;
+
 interface Entry {
   readonly job: RunJob;
   state: "waiting" | "active" | "finished";
@@ -45,8 +49,9 @@ export class MemoryRunQueue implements RunQueue, RunJobConsumer {
   }
 
   enqueue(job: RunJob): Promise<void> {
-    if (!this.entries.has(job.runId)) {
-      this.entries.set(job.runId, { job, state: "waiting", attempts: 0, readyAt: 0 });
+    const id = jobIdOf(job);
+    if (!this.entries.has(id)) {
+      this.entries.set(id, { job, state: "waiting", attempts: 0, readyAt: 0 });
       this.kick();
     }
     return Promise.resolve();

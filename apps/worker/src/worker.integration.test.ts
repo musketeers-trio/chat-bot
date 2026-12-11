@@ -15,6 +15,7 @@ import {
 } from "@chatbot/application";
 import { DEFAULT_RUN_LIMITS, asBotVersionId, asRunId } from "@chatbot/domain";
 import {
+  FakeDigest,
   FakeSkillExecutor,
   InMemoryRunConfigurationSource,
   RecordingLogger,
@@ -107,6 +108,7 @@ if (url === undefined) {
         ),
       ),
       skills,
+      digest: new FakeDigest(),
       events,
       configurations,
       clock,

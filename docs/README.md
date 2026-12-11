@@ -8,6 +8,8 @@ Project documentation. Start here.
 | [../reports/Plataformas de chatbot de referencia.md](<../reports/Plataformas de chatbot de referencia.md>) | Research report. 35 gaps found against reference platforms, the full F0-F11 plan, sources.                            |
 | [adr/](adr/README.md)                                                                                      | Architecture decisions and what is still open.                                                                        |
 | [api-reference.md](api-reference.md)                                                                       | The company API: conventions, errors, conversations, runs and events, skills, and the signed call a company receives. |
+| [company-onboarding.md](company-onboarding.md)                                                             | How a company gets started: sign-up, approval, API key, AI provider, rules, console chat.                             |
+| [frontend-integration.md](frontend-integration.md)                                                         | HTTP reference for front ends and the console: envelope, routes, event stream, accounts.                              |
 | [glossary.md](glossary.md)                                                                                 | One meaning per domain word.                                                                                          |
 | [threat-model.md](threat-model.md)                                                                         | OWASP risks and platform-specific threats mapped to phases.                                                           |
 

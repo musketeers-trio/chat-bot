@@ -1,4 +1,4 @@
-import { asCallId, type JsonObject } from "@chatbot/domain";
+import { asCallId, asInstant, type JsonObject } from "@chatbot/domain";
 import type {
   CompanyOfRun,
   SecretBox,
@@ -9,6 +9,7 @@ import type {
   SkillRecord,
 } from "@chatbot/ports";
 import {
+  FakeClock,
   InMemoryPersistence,
   InMemorySkillRegistry,
   RUN_1,
@@ -37,6 +38,11 @@ const skill = (over: Partial<SkillRecord> = {}): SkillRecord => ({
   slug: "crear_servicio",
   description: "d",
   url: "https://sos.example.com/hook",
+  kind: "webhook",
+  method: "POST",
+  access: "write",
+  auth: "none",
+  confirm: false,
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -65,6 +71,7 @@ const call = (over: Partial<SkillCall> = {}): SkillCall => ({
 });
 
 async function setup(opts: { skills?: SkillRecord[]; company?: string | undefined } = {}) {
+  const clock = new FakeClock(1_700_000_000_000);
   const persistence = new InMemoryPersistence();
   await persistence.withTenant(TENANT_A, async (r) => {
     await r.conversations.create(sampleConversation());
@@ -91,8 +98,16 @@ async function setup(opts: { skills?: SkillRecord[]; company?: string | undefine
     registry,
     secrets: box,
     invoker,
+    clock,
   });
-  return { executor, seen, registry };
+  const credential = (sealed: string, expiresAt: number) =>
+    persistence.withTenant(TENANT_A, (r) =>
+      r.endUserCredentials.put(sampleConversation().id, {
+        sealed,
+        expiresAt: asInstant(expiresAt),
+      }),
+    );
+  return { executor, seen, registry, clock, credential };
 }
 
 describe("HttpSkillExecutor", () => {
@@ -167,5 +182,70 @@ describe("HttpSkillExecutor", () => {
   it("throws when the run cannot be found", async () => {
     const { executor } = await setup();
     await expect(executor.execute(call({ runId: "missing" as typeof RUN_1 }))).rejects.toThrow();
+  });
+});
+
+describe("HttpSkillExecutor: the person's credential and confirmation", () => {
+  const reader = (over: Partial<SkillRecord> = {}) =>
+    skill({
+      kind: "http",
+      method: "GET",
+      access: "read",
+      auth: "user_token",
+      url: "https://api.sos.example.com/v1/services",
+      inputSchema: { type: "object", additionalProperties: false, properties: {}, required: [] },
+      ...over,
+    });
+  const sealedFor = (token: string) => box.seal(token, sampleConversation().id);
+
+  it("passes the skill's kind and method to the invoker", async () => {
+    const { executor, seen } = await setup({ skills: [reader({ auth: "none" })] });
+    await executor.execute(call({ arguments: {} }));
+    expect(seen[0]).toMatchObject({ kind: "http", method: "GET" });
+  });
+
+  it("opens the conversation's credential and hands it to the skill that asked for it", async () => {
+    const { executor, seen, clock, credential } = await setup({ skills: [reader()] });
+    await credential(sealedFor("1|person-token"), clock.now() + 60_000);
+    expect((await executor.execute(call({ arguments: {} }))).ok).toBe(true);
+    expect(seen[0]?.bearerToken).toBe("1|person-token");
+  });
+
+  it("does not look for a credential for a skill that did not ask for one", async () => {
+    const { executor, seen, clock, credential } = await setup();
+    await credential(sealedFor("1|person-token"), clock.now() + 60_000);
+    await executor.execute(call());
+    expect(seen[0]?.bearerToken).toBeUndefined();
+  });
+
+  it("says the session is missing, expired, unreadable or from another conversation, without calling", async () => {
+    const cases: [string, (t: Awaited<ReturnType<typeof setup>>) => Promise<void>][] = [
+      ["missing", () => Promise.resolve()],
+      ["expired", (t) => t.credential(sealedFor("tok"), t.clock.now() - 1)],
+      ["unreadable", (t) => t.credential("garbage", t.clock.now() + 60_000)],
+      [
+        "another conversation",
+        (t) => t.credential(box.seal("tok", "other-conversation"), t.clock.now() + 60_000),
+      ],
+    ];
+    for (const [name, arrange] of cases) {
+      const t = await setup({ skills: [reader()] });
+      await arrange(t);
+      const out = await t.executor.execute(call({ arguments: {} }));
+      expect([name, out.ok]).toEqual([name, false]);
+      if (!out.ok) expect(out.error.code).toBe("skill.error.auth_required");
+      expect(t.seen).toHaveLength(0);
+    }
+  });
+
+  it("runs a skill that needs confirmation only when the engine says the person confirmed", async () => {
+    const t = await setup({ skills: [reader({ method: "POST", access: "write", confirm: true })] });
+    await t.credential(sealedFor("tok"), t.clock.now() + 60_000);
+    const refused = await t.executor.execute(call({ arguments: {} }));
+    expect(refused).toMatchObject({ ok: false, error: { code: "skill.error.approval_required" } });
+    expect(t.seen).toHaveLength(0);
+    const allowed = await t.executor.execute(call({ arguments: {}, approved: true }));
+    expect(allowed.ok).toBe(true);
+    expect(t.seen[0]?.bearerToken).toBe("tok");
   });
 });

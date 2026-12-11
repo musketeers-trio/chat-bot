@@ -1,11 +1,13 @@
 import {
   asBotVersionId,
+  asCallId,
   asConversationId,
   asInstant,
   asItemId,
   asRunId,
   asTenantId,
   ZERO_USAGE,
+  type Approval,
   type Conversation,
   type NewItem,
   type Run,
@@ -111,4 +113,17 @@ export async function waitFor(
     if (Date.now() > deadline) throw new Error(`waitFor timed out after ${String(timeoutMs)} ms`);
     await sleep(intervalMs);
   }
+}
+
+export function sampleApproval(overrides: Partial<Approval> = {}): Approval {
+  return {
+    tenantId: TENANT_A,
+    runId: RUN_1,
+    callId: asCallId("call-1"),
+    skill: "create_service",
+    inputHash: "hash-1",
+    status: "pending",
+    createdAt: asInstant(10),
+    ...overrides,
+  };
 }

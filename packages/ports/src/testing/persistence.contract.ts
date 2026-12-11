@@ -1,4 +1,4 @@
-import { asConversationId, asInstant, asRunId, type TenantId } from "@chatbot/domain";
+import { asCallId, asConversationId, asInstant, asRunId, type TenantId } from "@chatbot/domain";
 import { describe, expect, it } from "vitest";
 
 import type { Persistence } from "../persistence";
@@ -8,6 +8,7 @@ import {
   RUN_2,
   TENANT_A,
   TENANT_B,
+  sampleApproval,
   sampleConversation,
   sampleRun,
   sampleStep,
@@ -130,6 +131,146 @@ export function persistenceContract(name: string, create: () => Promise<Persiste
         });
         await p.withTenant(TENANT_A, async (r) => {
           expect(await r.conversations.get(other.id)).toBeDefined();
+        });
+      }));
+
+    it("keeps the sealed credential of a conversation: the latest replaces the earlier, and it can be removed", () =>
+      withHarness(async (p) => {
+        await p.withTenant(TENANT_A, async (r) => {
+          await r.conversations.create(sampleConversation());
+          expect(await r.endUserCredentials.get(CONV_1)).toBeUndefined();
+          await r.endUserCredentials.put(CONV_1, {
+            sealed: "v1.first",
+            expiresAt: asInstant(5_000),
+          });
+          await r.endUserCredentials.put(CONV_1, {
+            sealed: "v1.second",
+            expiresAt: asInstant(9_000),
+          });
+          expect(await r.endUserCredentials.get(CONV_1)).toEqual({
+            sealed: "v1.second",
+            expiresAt: asInstant(9_000),
+          });
+          await r.endUserCredentials.delete(CONV_1);
+          expect(await r.endUserCredentials.get(CONV_1)).toBeUndefined();
+          await r.endUserCredentials.delete(CONV_1);
+        });
+      }));
+
+    it("never shows one tenant's credential to another, even for the same conversation id", () =>
+      withHarness(async (p) => {
+        await p.withTenant(TENANT_A, async (r) => {
+          await r.conversations.create(sampleConversation());
+          await r.endUserCredentials.put(CONV_1, { sealed: "v1.a", expiresAt: asInstant(5_000) });
+        });
+        await p.withTenant(TENANT_B, async (r) => {
+          await r.conversations.create(sampleConversation({ tenantId: TENANT_B }));
+          expect(await r.endUserCredentials.get(CONV_1)).toBeUndefined();
+          await r.endUserCredentials.delete(CONV_1);
+        });
+        await p.withTenant(TENANT_A, async (r) => {
+          expect((await r.endUserCredentials.get(CONV_1))?.sealed).toBe("v1.a");
+        });
+      }));
+
+    it("removes the credential together with its conversation", () =>
+      withHarness(async (p) => {
+        await p.withTenant(TENANT_A, async (r) => {
+          await r.conversations.create(sampleConversation());
+          await r.endUserCredentials.put(CONV_1, { sealed: "v1.a", expiresAt: asInstant(5_000) });
+          await r.conversations.delete(CONV_1);
+          expect(await r.endUserCredentials.get(CONV_1)).toBeUndefined();
+        });
+      }));
+
+    it("keeps an approval once per call and lists a run's approvals oldest first", () =>
+      withHarness(async (p) => {
+        await p.withTenant(TENANT_A, async (r) => {
+          await r.conversations.create(sampleConversation());
+          await r.runs.create(sampleRun());
+          expect(await r.approvals.get(RUN_1, asCallId("call-1"))).toBeUndefined();
+          const first = await r.approvals.createIfAbsent(sampleApproval());
+          expect(first).toEqual(sampleApproval());
+          // A second attempt for the same call changes nothing and returns the stored one.
+          const again = await r.approvals.createIfAbsent(sampleApproval({ inputHash: "other" }));
+          expect(again).toEqual(sampleApproval());
+          await r.approvals.createIfAbsent(
+            sampleApproval({ callId: asCallId("call-2"), createdAt: asInstant(20) }),
+          );
+          expect((await r.approvals.listByRun(RUN_1)).map((a) => a.callId)).toEqual([
+            asCallId("call-1"),
+            asCallId("call-2"),
+          ]);
+          expect(await r.approvals.listByRun(RUN_2)).toEqual([]);
+        });
+      }));
+
+    it("decides an approval only once, and records who and when", () =>
+      withHarness(async (p) => {
+        await p.withTenant(TENANT_A, async (r) => {
+          await r.conversations.create(sampleConversation());
+          await r.runs.create(sampleRun());
+          await r.approvals.createIfAbsent(sampleApproval());
+          const decided = await r.approvals.decide(RUN_1, asCallId("call-1"), {
+            status: "approved",
+            decidedAt: asInstant(50),
+            decidedBy: "user:ana",
+          });
+          expect(decided).toEqual(
+            sampleApproval({ status: "approved", decidedAt: asInstant(50), decidedBy: "user:ana" }),
+          );
+          // The second decision loses, whatever it says, and the first stays.
+          expect(
+            await r.approvals.decide(RUN_1, asCallId("call-1"), {
+              status: "rejected",
+              decidedAt: asInstant(60),
+              decidedBy: "user:bob",
+            }),
+          ).toBeUndefined();
+          expect((await r.approvals.get(RUN_1, asCallId("call-1")))?.status).toBe("approved");
+          expect(
+            await r.approvals.decide(RUN_1, asCallId("nope"), {
+              status: "approved",
+              decidedAt: asInstant(70),
+              decidedBy: "user:ana",
+            }),
+          ).toBeUndefined();
+        });
+      }));
+
+    it("never shows one tenant's approvals to another", () =>
+      withHarness(async (p) => {
+        await p.withTenant(TENANT_A, async (r) => {
+          await r.conversations.create(sampleConversation());
+          await r.runs.create(sampleRun());
+          await r.approvals.createIfAbsent(sampleApproval());
+        });
+        await p.withTenant(TENANT_B, async (r) => {
+          await r.conversations.create(sampleConversation({ tenantId: TENANT_B }));
+          await r.runs.create(sampleRun({ tenantId: TENANT_B }));
+          expect(await r.approvals.get(RUN_1, asCallId("call-1"))).toBeUndefined();
+          expect(await r.approvals.listByRun(RUN_1)).toEqual([]);
+          expect(
+            await r.approvals.decide(RUN_1, asCallId("call-1"), {
+              status: "approved",
+              decidedAt: asInstant(5),
+              decidedBy: "user:eve",
+            }),
+          ).toBeUndefined();
+        });
+        await p.withTenant(TENANT_A, async (r) => {
+          expect((await r.approvals.get(RUN_1, asCallId("call-1")))?.status).toBe("pending");
+        });
+      }));
+
+    it("removes a run's approvals together with its conversation", () =>
+      withHarness(async (p) => {
+        await p.withTenant(TENANT_A, async (r) => {
+          await r.conversations.create(sampleConversation());
+          await r.runs.create(sampleRun());
+          await r.approvals.createIfAbsent(sampleApproval());
+          await r.conversations.delete(CONV_1);
+          expect(await r.approvals.get(RUN_1, asCallId("call-1"))).toBeUndefined();
         });
       }));
 

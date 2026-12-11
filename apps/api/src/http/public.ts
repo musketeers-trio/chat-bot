@@ -158,17 +158,22 @@ export const toPublicKey = (k: ApiKeyRecord) => ({
 
 export const toPublicLog = (l: LogRecord) => ({ id: l.id, at: iso(l.at), text: l.text });
 
-/** A skill as the console shows it. Never carries the signing secret, not even sealed. */
-export const toPublicSkill = (s: SkillRecord) => ({
-  id: s.id,
-  slug: s.slug,
-  description: s.description,
-  url: s.url,
-  input_schema: s.inputSchema,
-  timeout_ms: s.timeoutMs,
-  idempotent: s.idempotent,
-  enabled: s.enabled,
-  version: s.version,
-  created_at: iso(s.createdAt),
-  updated_at: iso(s.updatedAt),
+/** Never carries the signing secret, not even sealed. */
+export const toPublicSkill = (k: SkillRecord) => ({
+  id: k.id,
+  slug: k.slug,
+  description: k.description,
+  url: k.url,
+  kind: k.kind,
+  method: k.method,
+  access: k.access,
+  auth: k.auth,
+  confirm: k.confirm,
+  input_schema: k.inputSchema,
+  timeout_ms: k.timeoutMs,
+  idempotent: k.idempotent,
+  enabled: k.enabled,
+  version: k.version,
+  created_at: iso(k.createdAt),
+  updated_at: iso(k.updatedAt),
 });

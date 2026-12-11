@@ -2,7 +2,7 @@ import type { CompanyOfRun, RunToolsResolver, SkillRecord, SkillRegistry } from 
 
 /**
  * The tools the model is offered in a run: the enabled skills of the run's company, named by
- * slug. A skill never needs approval yet (see the skills topic file: approvals come later).
+ * slug. A skill with `confirm` is marked so the run pauses for a person's approval before it runs.
  */
 export function createRunTools(deps: {
   readonly companyOf: CompanyOfRun;
@@ -20,5 +20,5 @@ const toTool = (skill: SkillRecord) => ({
   name: skill.slug,
   description: skill.description,
   inputSchema: skill.inputSchema,
-  requiresApproval: false,
+  requiresApproval: skill.confirm,
 });

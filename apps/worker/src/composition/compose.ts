@@ -1,4 +1,4 @@
-import { AesGcmSecretBox } from "@chatbot/adapters-crypto";
+import { AesGcmSecretBox, NodeDigest } from "@chatbot/adapters-crypto";
 import { SafeEgressClient, StandardWebhookSigner } from "@chatbot/adapters-egress";
 import {
   FakeLlmProvider,
@@ -32,7 +32,7 @@ import pg from "pg";
 import type { WorkerConfig } from "../config";
 import { createRunProcessor } from "../processors";
 
-/** F1 has no skills: every call is a tool error, handed to the model as data. F3 replaces this. */
+/** Without a secrets key there are no skills: every call is a tool error, handed to the model as data. */
 const noSkills: SkillExecutor = {
   execute: () =>
     Promise.resolve({
@@ -91,6 +91,7 @@ export function composeWorker(config: WorkerConfig): ComposedWorker {
             companyOf,
             registry: skillRegistry,
             secrets,
+            clock,
             invoker: new HttpSkillInvoker({
               egress: new SafeEgressClient({ allowLocal: config.egressAllowLocal }),
               signer: new StandardWebhookSigner(),
@@ -111,6 +112,7 @@ export function composeWorker(config: WorkerConfig): ComposedWorker {
       companyOf,
     }),
     ...(skills ?? { skills: noSkills }),
+    digest: new NodeDigest(),
     events: new RedisEventBus(redis),
     configurations: staticConfiguration(config),
     clock,

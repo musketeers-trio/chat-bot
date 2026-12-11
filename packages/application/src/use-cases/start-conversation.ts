@@ -9,12 +9,16 @@ import {
   type Result,
   type TenantId,
 } from "@chatbot/domain";
-import type { Clock, IdGenerator, Persistence } from "@chatbot/ports";
+import type { Clock, IdGenerator, Persistence, SecretBox } from "@chatbot/ports";
+
+import { sealEndUserCredential, type EndUserTokenInput } from "./end-user-credential";
 
 export interface StartConversationDeps {
   readonly persistence: Persistence;
   readonly clock: Clock;
   readonly ids: IdGenerator;
+  /** Needed only to keep the credential of the person who is talking (it is sealed). */
+  readonly secrets?: SecretBox;
 }
 
 export interface StartConversationCommand {
@@ -22,6 +26,8 @@ export interface StartConversationCommand {
   readonly botVersionId: BotVersionId;
   /** The console user who owns the thread, when there is one. */
   readonly userId?: string;
+  /** The credential of the person who is talking, for skills that act as them. */
+  readonly endUserToken?: EndUserTokenInput;
 }
 
 export async function startConversation(
@@ -36,10 +42,18 @@ export async function startConversation(
     createdAt: deps.clock.now(),
     ...(command.userId === undefined ? {} : { userId: command.userId }),
   };
+  const credential =
+    command.endUserToken === undefined
+      ? undefined
+      : sealEndUserCredential(deps, conversation.id, command.endUserToken);
+  if (credential?.ok === false) return err(credential.error);
   try {
-    await deps.persistence.withTenant(command.tenantId, (r) =>
-      r.conversations.create(conversation),
-    );
+    // One transaction: no conversation without the credential it was created with.
+    await deps.persistence.withTenant(command.tenantId, async (r) => {
+      await r.conversations.create(conversation);
+      if (credential !== undefined)
+        await r.endUserCredentials.put(conversation.id, credential.value);
+    });
     return ok(conversation);
   } catch {
     return err(domainError("INTERNAL_ERROR", "Could not create the conversation", "platform"));

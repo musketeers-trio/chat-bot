@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unnecessary-type-assertion, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-explicit-any, @typescript-eslint/restrict-template-expressions -- res.json() is untyped by design; these tests read response bodies directly */
 import { AesGcmSecretBox } from "@chatbot/adapters-crypto";
-import { createCompanyOfRun } from "@chatbot/adapters-persistence";
 import { FakeLlmProvider, createByokResolver, scripts } from "@chatbot/adapters-llm";
+import { createCompanyOfRun } from "@chatbot/adapters-persistence";
 import {
   approveCompany,
   createKey,
@@ -17,6 +17,7 @@ import {
 import { DEFAULT_RUN_LIMITS, asBotVersionId, asRunId, asTenantId } from "@chatbot/domain";
 import {
   FakeClock,
+  FakeDigest,
   FakeSkillExecutor,
   InMemoryConsoleStore,
   InMemoryEventBus,
@@ -79,6 +80,7 @@ async function setup() {
       companyOf: createCompanyOfRun({ persistence, store }),
     }),
     skills: new FakeSkillExecutor({}),
+    digest: new FakeDigest(),
     events,
     configurations,
     clock,

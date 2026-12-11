@@ -16,6 +16,8 @@ export interface SkillCall {
   readonly callId: CallId;
   readonly skill: string;
   readonly arguments: JsonObject;
+  /** The person confirmed this call (see `confirm` on the skill). Only the run engine sets it. */
+  readonly approved?: true;
   /** `runId + stepIndex + callId`. Stable across retries so the callee can deduplicate. */
   readonly idempotencyKey: string;
 }
@@ -32,6 +34,22 @@ export interface SkillExecutor {
   execute(call: SkillCall): Promise<SkillOutcome>;
 }
 
+/**
+ * `webhook`: the platform's own signed envelope, sent as a POST. `http`: a plain REST call to an
+ * API the company already has (method, `{param}` in the URL, arguments as the body or the query).
+ */
+export type SkillKind = "webhook" | "http";
+export type SkillMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+/** Whether the call only reads or can change something on the company's side. */
+export type SkillAccess = "read" | "write";
+
+/**
+ * `none`: the call is only signed by the platform. `user_token`: it also carries the credential
+ * of the person who is talking, as a Bearer token, so the company's API applies that person's
+ * own permissions. Only an `http` skill can use it.
+ */
+export type SkillAuth = "none" | "user_token";
+
 /** A skill a company registered: one capability of its own app that the assistant may call. */
 export interface SkillRecord {
   readonly id: string;
@@ -40,8 +58,18 @@ export interface SkillRecord {
   readonly slug: string;
   /** What the model reads to decide when to use it. */
   readonly description: string;
-  /** The company's endpoint (HTTPS). Called with a signed POST. */
+  /** The company's endpoint (HTTPS). An `http` skill may have `{param}` placeholders in the path. */
   readonly url: string;
+  readonly kind: SkillKind;
+  /** Always `POST` for a `webhook` skill. */
+  readonly method: SkillMethod;
+  readonly access: SkillAccess;
+  readonly auth: SkillAuth;
+  /**
+   * Each call waits for the person to confirm it before it runs. Always on for a write that acts
+   * with the person's own credential.
+   */
+  readonly confirm: boolean;
   /** JSON Schema of the arguments, in the strict subset (see the domain). */
   readonly inputSchema: JsonObject;
   readonly timeoutMs: number;
@@ -73,10 +101,16 @@ export interface SkillRegistry {
 /** One signed call to a company's endpoint. */
 export interface SkillInvocation {
   readonly url: string;
+  /** Default `webhook`. */
+  readonly kind?: SkillKind;
+  /** Default `POST`; always `POST` for a `webhook` skill. */
+  readonly method?: SkillMethod;
   readonly timeoutMs: number;
   readonly idempotent: boolean;
   /** The signing secret in the clear, opened just for this call. */
   readonly secret: string;
+  /** The person's credential in the clear, for an `http` skill with `auth: "user_token"` only. */
+  readonly bearerToken?: string;
   readonly slug: string;
   readonly version: number;
   readonly arguments: JsonObject;

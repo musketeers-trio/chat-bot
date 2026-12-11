@@ -2,7 +2,11 @@
  * Outbound HTTP to a URL a tenant controls. Everything that calls such a URL (skills, webhooks,
  * discovery) takes this port: no adapter may open its own connection to a tenant host.
  */
+export type EgressMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
 export interface EgressRequest {
+  /** Defaults to `POST`. GET and DELETE never carry a body. */
+  readonly method?: EgressMethod;
   readonly url: string;
   readonly headers: Readonly<Record<string, string>>;
   readonly body: string;
@@ -25,7 +29,9 @@ export type EgressResult =
   | { readonly kind: "network"; readonly reason: string };
 
 export interface EgressHttpClient {
-  /** POST only: skills and webhooks never need another method. Redirects are never followed. */
+  /** Sends the request with its method (POST when none). Redirects are never followed. */
+  request(request: EgressRequest): Promise<EgressResult>;
+  /** Shorthand for `request` with method POST: webhooks and signed skills. */
   post(request: EgressRequest): Promise<EgressResult>;
 }
 

@@ -1,3 +1,4 @@
+export * from "./digest/node-digest";
 export * from "./api-keys/node-api-key-minter";
 export * from "./password/scrypt-password-hasher";
 export * from "./secrets/aes-gcm-secret-box";

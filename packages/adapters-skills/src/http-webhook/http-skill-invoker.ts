@@ -2,6 +2,7 @@ import type { JsonObject, JsonValue, ToolError } from "@chatbot/domain";
 import type {
   Clock,
   EgressHttpClient,
+  EgressMethod,
   EgressResult,
   SkillInvocation,
   SkillInvocationResult,
@@ -14,6 +15,7 @@ const MAX_BODY_BYTES = 65_536;
 const MAX_RESPONSE_BYTES = 65_536;
 const EXCERPT_CHARS = 500;
 const RETRY_DELAY_MS = 250;
+const PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
 
 export interface HttpSkillInvokerDeps {
   readonly egress: EgressHttpClient;
@@ -23,8 +25,25 @@ export interface HttpSkillInvokerDeps {
   readonly sleep?: (ms: number) => Promise<void>;
 }
 
+/** What goes on the wire for one invocation, before it is signed. */
+interface Built {
+  readonly method: EgressMethod;
+  readonly url: string;
+  readonly body: string;
+  readonly headers: Readonly<Record<string, string>>;
+}
+
+type Prepared =
+  | { readonly ok: true; readonly built: Built }
+  | { readonly ok: false; readonly outcome: SkillOutcome };
+
 /**
  * Sends one signed call to a company's endpoint and turns the answer into a `SkillOutcome`.
+ *
+ * Two kinds of skill: a `webhook` gets the platform's JSON envelope as a `POST`; an `http` skill is
+ * a plain call to an API the company already has (`{param}` in the path, the query for `GET` and
+ * `DELETE`, the JSON body otherwise), optionally with the person's own token as a Bearer.
+ *
  * Everything that can go wrong with the company's side is returned as a named error (the model
  * reads it as data); only a bug here would throw.
  */
@@ -44,8 +63,10 @@ export class HttpSkillInvoker implements SkillInvoker {
       ...(excerpt === undefined ? {} : { excerpt }),
     });
 
-    const body = JSON.stringify(requestBody(call));
-    if (new TextEncoder().encode(body).length > MAX_BODY_BYTES) {
+    const prepared = prepare(call);
+    if (!prepared.ok) return done(prepared.outcome);
+    const { built } = prepared;
+    if (new TextEncoder().encode(built.body).length > MAX_BODY_BYTES) {
       return done(
         fail("skill.error.http", "The arguments are too large to send to the skill", {
           reason: "request_too_large",
@@ -53,29 +74,102 @@ export class HttpSkillInvoker implements SkillInvoker {
       );
     }
 
-    let result = await this.attempt(call, body);
+    let result = await this.attempt(call, built);
     if (call.idempotent && isRetryable(result)) {
       await this.sleep(RETRY_DELAY_MS);
-      result = await this.attempt(call, body);
+      result = await this.attempt(call, built);
     }
     return interpret(call, result, done);
   }
 
-  private attempt(call: SkillInvocation, body: string): Promise<EgressResult> {
+  private attempt(call: SkillInvocation, built: Built): Promise<EgressResult> {
     const signed = this.deps.signer.sign({
       secret: call.secret,
       id: call.messageId,
       timestampSeconds: Math.floor(this.deps.clock.now() / 1000),
-      payload: body,
+      payload: built.body,
     });
-    return this.deps.egress.post({
-      url: call.url,
-      headers: { "content-type": "application/json", ...signed },
-      body,
+    return this.deps.egress.request({
+      method: built.method,
+      url: built.url,
+      headers: { ...built.headers, ...signed },
+      body: built.body,
       timeoutMs: call.timeoutMs,
       maxResponseBytes: MAX_RESPONSE_BYTES,
     });
   }
+}
+
+const schemaError = (message: string): Prepared => ({
+  ok: false,
+  outcome: fail("skill.error.schema", message, { direction: "input" }),
+});
+
+const isScalar = (v: JsonValue | undefined): v is string | number | boolean =>
+  typeof v === "string" || typeof v === "number" || typeof v === "boolean";
+
+function prepare(call: SkillInvocation): Prepared {
+  const kind = call.kind ?? "webhook";
+  const headers: Record<string, string> = { "content-type": "application/json" };
+
+  if (kind === "webhook") {
+    return {
+      ok: true,
+      built: { method: "POST", url: call.url, body: JSON.stringify(requestBody(call)), headers },
+    };
+  }
+
+  headers["accept"] = "application/json";
+  // Only a plain REST call carries the person's credential, never a webhook.
+  if (call.bearerToken !== undefined) headers["authorization"] = `Bearer ${call.bearerToken}`;
+  const method = call.method ?? "POST";
+
+  // `{name}` in the URL takes its value from the arguments. A value that could change the route
+  // (empty, `.` or `..`, or not a plain value) is refused.
+  const used = new Set<string>();
+  let problem: string | undefined;
+  const filled = call.url.replace(PLACEHOLDER, (_, name: string) => {
+    const value = call.arguments[name];
+    used.add(name);
+    const text = isScalar(value) ? String(value) : "";
+    if (text === "" || text === "." || text === "..") {
+      problem ??= `The argument "${name}" is needed in the URL and must be a plain, non-empty value`;
+      return "";
+    }
+    return encodeURIComponent(text);
+  });
+  if (problem !== undefined) return schemaError(problem);
+
+  const rest: Record<string, JsonValue> = {};
+  for (const [key, value] of Object.entries(call.arguments)) {
+    if (!used.has(key)) rest[key] = value;
+  }
+
+  if (method === "GET" || method === "DELETE") {
+    let url: URL;
+    try {
+      url = new URL(filled);
+    } catch {
+      return schemaError("The skill's URL is not valid");
+    }
+    for (const [key, value] of Object.entries(rest)) {
+      const values: readonly JsonValue[] = Array.isArray(value) ? (value as JsonValue[]) : [value];
+      for (const item of values) {
+        if (item === null) continue;
+        if (!isScalar(item)) {
+          return schemaError(
+            `The argument "${key}" cannot be sent in a query: use plain values or lists of them`,
+          );
+        }
+        url.searchParams.append(key, String(item));
+      }
+    }
+    return { ok: true, built: { method, url: url.toString(), body: "", headers } };
+  }
+
+  // Only a POST gets a key: a retry must not create twice. It is the same id as `webhook-id`.
+  if (method === "POST") headers["idempotency-key"] = call.messageId;
+  return { ok: true, built: { method, url: filled, body: JSON.stringify(rest), headers } };
 }
 
 function requestBody(call: SkillInvocation): JsonObject {
@@ -133,6 +227,17 @@ function interpret(
             reason: "redirect",
             status,
           }),
+          status,
+          excerpt,
+        );
+      }
+      if (status === 401 && call.kind === "http" && call.bearerToken !== undefined) {
+        return done(
+          fail(
+            "skill.error.auth_required",
+            "The service did not accept the person's session. Ask them to sign in again.",
+            { reason: "unauthorized", status },
+          ),
           status,
           excerpt,
         );

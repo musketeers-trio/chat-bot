@@ -38,6 +38,11 @@ const skill = (over: Partial<SkillRecord> = {}): SkillRecord => ({
   slug: "crear_servicio",
   description: "Crea un servicio. Úsala cuando pidan una grúa.",
   url: "https://sos.example.com/hooks/crear",
+  kind: "webhook",
+  method: "POST",
+  access: "write",
+  auth: "none",
+  confirm: false,
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -90,6 +95,28 @@ export function skillRegistryContract(
       expect(await registry.findBySlug(A, "crear_servicio")).toEqual(skill());
       expect(await registry.get(A, "00000000-0000-4000-8000-0000000000ff")).toBeUndefined();
       expect(await registry.findBySlug(A, "nope")).toBeUndefined();
+    });
+
+    it("stores an http skill with its method, access and {param} URL exactly", async () => {
+      const registry = await open();
+      const http = skill({
+        kind: "http",
+        method: "GET",
+        access: "read",
+        auth: "user_token",
+        url: "https://api.sos.example.com/v1/services/{id}",
+      });
+      await registry.insert(http);
+      expect(await registry.get(A, http.id)).toEqual(http);
+      const changed = {
+        ...http,
+        kind: "http" as const,
+        method: "DELETE" as const,
+        access: "write" as const,
+        confirm: true,
+      };
+      await registry.update(changed);
+      expect(await registry.get(A, http.id)).toEqual(changed);
     });
 
     it("refuses a second skill with the same slug in the company, but allows it in another", async () => {
