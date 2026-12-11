@@ -67,6 +67,11 @@ describe("createProviderProbe", () => {
           code: "LLM_KEY_INVALID",
           message: "The model provider rejected the API key",
           fault: "tenant",
+          details: {
+            provider: "google",
+            provider_status: 400,
+            provider_message: "API key not valid",
+          },
         },
       },
     ]);
@@ -75,6 +80,7 @@ describe("createProviderProbe", () => {
       ok: false,
       code: "LLM_KEY_INVALID",
       message: "The model provider rejected the API key",
+      details: { provider: "google", provider_status: 400, provider_message: "API key not valid" },
     });
     expect(JSON.stringify(result)).not.toContain("AIza-secret-1234");
   });

@@ -1,3 +1,5 @@
+import type { JsonObject } from "@chatbot/domain";
+
 export type ProviderName = "openai" | "anthropic" | "google";
 
 /** One AI provider a company may connect, and the models listed for it. */
@@ -33,7 +35,7 @@ export const DEFAULT_PROVIDER_CATALOG: readonly ProviderInfo[] = [
     provider: "google",
     label: "Google",
     supported: true,
-    models: ["gemini-2.5-flash", "gemini-2.5-pro"],
+    models: ["gemini-2.5-flash", "gemini-3.5-flash", "gemini-3.8-flash", "gemini-3.1-pro-preview"],
   },
   { provider: "openai", label: "OpenAI", supported: false, models: ["gpt-5", "gpt-5-mini"] },
 ];
@@ -45,8 +47,10 @@ export type ProbeResult =
       readonly durationMs: number;
       /** A stable platform code, such as `LLM_KEY_INVALID`. */
       readonly code: string;
-      /** Safe to show: the provider's own text is never forwarded. */
+      /** Safe to show: a platform sentence, not the provider's own text. */
       readonly message: string;
+      /** What the provider said (status, code, a cut-down message with any key removed). */
+      readonly details?: JsonObject;
     };
 
 /**

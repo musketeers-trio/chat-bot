@@ -387,7 +387,7 @@ async function modelStep(ctx: Ctx, index: number): Promise<ModelStepResult> {
     const error: DomainError =
       failure === undefined
         ? domainError("INTERNAL_ERROR", "The model stream ended without a result", "platform")
-        : domainError(failure.code, failure.message, failure.fault);
+        : domainError(failure.code, failure.message, failure.fault, failure.details);
     return { kind: "ended", outcome: await failWith(ctx, error, text) };
   }
 

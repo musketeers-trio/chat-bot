@@ -2,6 +2,7 @@ import {
   acknowledgeNotice,
   approveCompany,
   changeOwnPassword,
+  checkByokModels,
   createStaff,
   createKey,
   createSkill,
@@ -463,6 +464,29 @@ export function registerConsoleRoutes(
       model: report.model,
       duration_ms: report.durationMs,
       ...(report.error === undefined ? {} : { error: report.error }),
+    });
+  });
+  /**
+   * Which models of a provider this key can really use. A provider may list a model and still
+   * refuse it for a given key, so each catalog model is tried with one small call. With `secret`
+   * it checks that key without saving it; without one, the stored key.
+   */
+  app.post(`${PREFIX}/company/byok/models`, async (request) => {
+    const b = bodyOf(request);
+    const secret = typeof b.secret === "string" ? b.secret : undefined;
+    const report = unwrap(
+      await checkByokModels(deps, await companyActorOf(request), {
+        provider: text(b.provider),
+        ...(secret === undefined ? {} : { secret }),
+      }),
+    );
+    return envelope(request, {
+      provider: report.provider,
+      models: report.models.map((m) => ({
+        id: m.id,
+        available: m.available,
+        ...(m.error === undefined ? {} : { error: m.error }),
+      })),
     });
   });
   app.delete(`${PREFIX}/company/byok`, async (request) =>

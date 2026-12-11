@@ -1,4 +1,11 @@
-import { domainError, err, ok, type DomainError, type Result } from "@chatbot/domain";
+import {
+  domainError,
+  err,
+  ok,
+  type DomainError,
+  type JsonObject,
+  type Result,
+} from "@chatbot/domain";
 import type {
   ApiKeyRecord,
   ByokSummary,
@@ -376,7 +383,11 @@ export interface ByokTestReport {
   readonly provider: ProviderName;
   readonly model: string;
   readonly durationMs: number;
-  readonly error?: { readonly code: string; readonly message: string };
+  readonly error?: {
+    readonly code: string;
+    readonly message: string;
+    readonly details?: JsonObject;
+  };
 }
 
 /**
@@ -457,7 +468,119 @@ export async function testByok(
           provider,
           model,
           durationMs: result.durationMs,
-          error: { code: result.code, message: result.message },
+          error: {
+            code: result.code,
+            message: result.message,
+            ...(result.details === undefined ? {} : { details: result.details }),
+          },
         },
   );
+}
+
+/** One model of a provider, and whether a tiny real call with the key worked. */
+export interface ModelAvailability {
+  readonly id: string;
+  readonly available: boolean;
+  readonly error?: ByokTestReport["error"];
+}
+
+export interface ModelsReport {
+  readonly provider: ProviderName;
+  /** In the catalog's order. */
+  readonly models: readonly ModelAvailability[];
+}
+
+/** How many models are tried at once: enough to be quick, few enough to be polite to the provider. */
+const MODEL_CHECK_CONCURRENCY = 4;
+
+/**
+ * Which of a provider's catalog models a key can really use. A provider may *list* a model and
+ * still refuse it for a given key (a retired model, a closed project), so each one is tried with
+ * one small real call. With `secret` it checks that key without saving it; without one, the
+ * stored key (only for the provider it was saved for).
+ */
+export async function checkByokModels(
+  deps: ConsoleDeps,
+  actor: Actor,
+  input: { readonly provider: string; readonly secret?: string },
+): Outcome<ModelsReport> {
+  const company = await ownApproved(deps, actor);
+  if (!company.ok) return company;
+  if (deps.probe === undefined) {
+    return err(
+      domainError(
+        "INTERNAL_ERROR",
+        "The connection test is not configured on the server",
+        "platform",
+      ),
+    );
+  }
+  const catalog = await providerCatalog(deps);
+  if (!isKnownProvider(catalog, input.provider))
+    return err(invalid("Unknown provider", "provider"));
+  const provider = input.provider;
+
+  let apiKey: string;
+  if (input.secret !== undefined) {
+    apiKey = input.secret.trim();
+    if (apiKey.length < 8 || apiKey.length > 400)
+      return err(invalid("The key is not valid", "secret"));
+  } else {
+    if (company.value.byok?.provider !== provider) {
+      return err(invalid("No key is stored for that provider: send it", "provider"));
+    }
+    let stored: string | undefined;
+    try {
+      stored = await readByokSecret(deps, company.value.id);
+    } catch {
+      return err(
+        domainError("INTERNAL_ERROR", "The stored provider key could not be opened", "platform"),
+      );
+    }
+    if (stored === undefined)
+      return err(invalid("The provider key is not stored: send it again", "secret"));
+    apiKey = stored;
+  }
+
+  const entry = catalog.find((p) => p.provider === provider);
+  const probe = deps.probe;
+  const models: ModelAvailability[] = [];
+  if (entry?.supported !== true) {
+    for (const id of entry?.models ?? []) {
+      models.push({
+        id,
+        available: false,
+        error: {
+          code: "LLM_NOT_CONFIGURED",
+          message: `The ${provider} provider is not supported yet, so it was not called`,
+        },
+      });
+    }
+    return ok({ provider, models });
+  }
+  const ids = entry.models;
+  const results = new Array<ModelAvailability>(ids.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const at = next;
+      next += 1;
+      const id = ids[at];
+      if (id === undefined) return;
+      const result = await probe.probe({ provider, model: id, apiKey });
+      results[at] = result.ok
+        ? { id, available: true }
+        : {
+            id,
+            available: false,
+            error: {
+              code: result.code,
+              message: result.message,
+              ...(result.details === undefined ? {} : { details: result.details }),
+            },
+          };
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(MODEL_CHECK_CONCURRENCY, ids.length) }, worker));
+  return ok({ provider, models: results });
 }

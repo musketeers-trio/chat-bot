@@ -48,6 +48,7 @@ export function createProviderProbe(options: ProviderProbeOptions = {}): Provide
               durationMs: elapsed(),
               code: part.error.code,
               message: part.error.message,
+              ...(part.error.details === undefined ? {} : { details: part.error.details }),
             };
           }
           if (part.type === "finish") return { ok: true, durationMs: elapsed() };

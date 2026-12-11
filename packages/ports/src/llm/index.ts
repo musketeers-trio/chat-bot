@@ -55,9 +55,18 @@ export interface LlmRequest {
 /** A failure raised by the provider, already mapped to a stable platform code. */
 export interface LlmFailure {
   readonly code:
-    "LLM_KEY_INVALID" | "LLM_QUOTA_EXCEEDED" | "LLM_PROVIDER_UNAVAILABLE" | "INTERNAL_ERROR";
+    | "LLM_KEY_INVALID"
+    | "LLM_QUOTA_EXCEEDED"
+    | "LLM_PROVIDER_UNAVAILABLE"
+    | "LLM_NOT_CONFIGURED"
+    | "INTERNAL_ERROR";
   readonly message: string;
   readonly fault: Fault;
+  /**
+   * What the provider said, as data for the company: `provider`, `provider_status` and, when it
+   * sent one, `provider_code` and a cut-down, key-free `provider_message`.
+   */
+  readonly details?: JsonObject;
 }
 
 export type LlmFinishReason = "stop" | "tool_calls" | "length";

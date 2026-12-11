@@ -94,6 +94,11 @@ async function setup() {
                 durationMs: 3,
                 code: "LLM_KEY_INVALID",
                 message: "The model provider rejected the API key",
+                details: {
+                  provider: "google",
+                  provider_status: 400,
+                  provider_message: "API key not valid",
+                },
               }
             : { ok: true, durationMs: 11 },
         );
@@ -422,7 +427,12 @@ describe("provider key and model list over the API", () => {
             provider: "google",
             label: "Google",
             supported: true,
-            models: [{ id: "gemini-2.5-flash" }, { id: "gemini-2.5-pro" }],
+            models: [
+              { id: "gemini-2.5-flash" },
+              { id: "gemini-3.5-flash" },
+              { id: "gemini-3.8-flash" },
+              { id: "gemini-3.1-pro-preview" },
+            ],
           },
         ]),
       );
@@ -444,7 +454,12 @@ describe("provider key and model list over the API", () => {
         provider: "google",
         label: "Google",
         supported: true,
-        models: [{ id: "gemini-2.5-flash" }, { id: "gemini-2.5-pro" }],
+        models: [
+          { id: "gemini-2.5-flash" },
+          { id: "gemini-3.5-flash" },
+          { id: "gemini-3.8-flash" },
+          { id: "gemini-3.1-pro-preview" },
+        ],
       },
     ]);
     const bad = await call("GET", "/models?provider=nope", { token });
@@ -495,9 +510,56 @@ describe("provider key and model list over the API", () => {
       provider: "google",
       model: "gemini-2.5-flash",
       duration_ms: 3,
-      error: { code: "LLM_KEY_INVALID", message: "The model provider rejected the API key" },
+      error: {
+        code: "LLM_KEY_INVALID",
+        message: "The model provider rejected the API key",
+        details: {
+          provider: "google",
+          provider_status: 400,
+          provider_message: "API key not valid",
+        },
+      },
     });
     expect(r.body).not.toContain("BAD-key");
+  });
+
+  it("tells which models of a provider the key can really use, trying each one", async () => {
+    const { call, company } = await setup();
+    const ana = await company("Acme", "ana@acme.co");
+    const token = await keyFor(call, ana);
+    const r = await call("POST", "/company/byok/models", {
+      token,
+      body: { provider: "google", secret: "AIza-PRIVATE-9f2c" },
+    });
+    expect(r.status).toBe(200);
+    expect(r.json.data.provider).toBe("google");
+    const models = r.json.data.models as { id: string; available: boolean }[];
+    expect(models.map((m) => m.id)).toEqual([
+      "gemini-2.5-flash",
+      "gemini-3.5-flash",
+      "gemini-3.8-flash",
+      "gemini-3.1-pro-preview",
+    ]);
+    expect(models.every((m) => m.available)).toBe(true);
+    expect(probed.map((p) => p.model).sort()).toEqual(models.map((m) => m.id).sort());
+    expect(r.body).not.toContain("PRIVATE");
+    expect((await call("GET", "/company/byok", { token })).json.data).toBeNull(); // nothing saved
+
+    const bad = await call("POST", "/company/byok/models", {
+      token,
+      body: { provider: "google", secret: "AIza-BAD-key-1" },
+    });
+    expect(bad.json.data.models[0]).toMatchObject({
+      available: false,
+      error: { code: "LLM_KEY_INVALID" },
+    });
+    const none = await call("POST", "/company/byok/models", { token, body: { provider: "nope" } });
+    expect([none.status, none.json.error?.details?.fields]).toEqual([422, ["provider"]]);
+    const missing = await call("POST", "/company/byok/models", {
+      token,
+      body: { provider: "google" },
+    });
+    expect(missing.status).toBe(422);
   });
 
   it("answers 422 for a bad candidate and the console can run the test too", async () => {

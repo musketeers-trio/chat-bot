@@ -39,6 +39,7 @@ import {
   removeByok,
   resubmitCompany,
   revokeKey,
+  checkByokModels,
   listProviders,
   saveByok,
   testByok,
@@ -659,7 +660,12 @@ describe("providers and models", () => {
         provider: "google",
         label: "Google",
         supported: true,
-        models: ["gemini-2.5-flash", "gemini-2.5-pro"],
+        models: [
+          "gemini-2.5-flash",
+          "gemini-3.5-flash",
+          "gemini-3.8-flash",
+          "gemini-3.1-pro-preview",
+        ],
       },
     ]);
     const bad = await listProviders(w.deps, "nope");
@@ -750,6 +756,7 @@ describe("testing the provider connection", () => {
       durationMs: 7,
       code: "LLM_KEY_INVALID",
       message: "The model provider rejected the API key",
+      details: { provider: "google", provider_status: 400, provider_message: "API key not valid" },
     };
     const r = await testByok(w.probed, w.ana, {
       provider: "google",
@@ -763,7 +770,15 @@ describe("testing the provider connection", () => {
         provider: "google",
         model: "gemini-2.5-flash",
         durationMs: 7,
-        error: { code: "LLM_KEY_INVALID", message: "The model provider rejected the API key" },
+        error: {
+          code: "LLM_KEY_INVALID",
+          message: "The model provider rejected the API key",
+          details: {
+            provider: "google",
+            provider_status: 400,
+            provider_message: "API key not valid",
+          },
+        },
       },
     });
   });
@@ -807,6 +822,93 @@ describe("testing the provider connection", () => {
     });
     expect(!noProbe.ok && noProbe.error.code).toBe("INTERNAL_ERROR");
     expect(probes).toHaveLength(0);
+  });
+});
+
+describe("checking which models a key can use", () => {
+  const calls: { model: string; apiKey: string }[] = [];
+  /** The provider lists a model for everyone but refuses some of them for this key. */
+  const refused = new Set(["gemini-2.5-flash"]);
+  const probe: ProviderProbe = {
+    probe: (input) => {
+      calls.push({ model: input.model, apiKey: input.apiKey });
+      return Promise.resolve(
+        refused.has(input.model)
+          ? {
+              ok: false,
+              durationMs: 5,
+              code: "LLM_NOT_CONFIGURED",
+              message: "The provider does not offer the model to this key",
+              details: { provider: "google", provider_status: 404 },
+            }
+          : { ok: true, durationMs: 9 },
+      );
+    },
+  };
+  async function ready() {
+    calls.length = 0;
+    const w = await world();
+    await approveCompany(w.deps, w.root, w.acme);
+    return { ...w, probed: { ...w.deps, probe } };
+  }
+
+  it("tries each model of the provider with the key and says which ones answer, in catalog order", async () => {
+    const w = await ready();
+    const r = await checkByokModels(w.probed, w.ana, {
+      provider: "google",
+      secret: "  AIza-candidate-1234  ",
+    });
+    expect(r.ok && r.value.provider).toBe("google");
+    expect(r.ok && r.value.models.map((m) => [m.id, m.available])).toEqual([
+      ["gemini-2.5-flash", false],
+      ["gemini-3.5-flash", true],
+      ["gemini-3.8-flash", true],
+      ["gemini-3.1-pro-preview", true],
+    ]);
+    expect(r.ok && r.value.models[0]?.error).toMatchObject({
+      code: "LLM_NOT_CONFIGURED",
+      details: { provider_status: 404 },
+    });
+    expect(calls.every((c) => c.apiKey === "AIza-candidate-1234")).toBe(true);
+    expect(JSON.stringify(r)).not.toContain("candidate-1234");
+    expect(await w.store.getByokSecret(w.acme)).toBeUndefined(); // nothing saved
+  });
+
+  it("uses the stored key when none is sent, only for the provider it was saved for", async () => {
+    const w = await ready();
+    await saveByok(w.deps, w.ana, {
+      provider: "google",
+      model: "gemini-3.8-flash",
+      secret: "AIza-stored-1234",
+    });
+    const r = await checkByokModels(w.probed, w.ana, { provider: "google" });
+    expect(r.ok && r.value.models.some((m) => m.available)).toBe(true);
+    expect(calls[0]?.apiKey).toBe("AIza-stored-1234");
+    const other = await checkByokModels(w.probed, w.ana, { provider: "openai" });
+    expect(!other.ok && other.error.details).toEqual({ fields: ["provider"] });
+  });
+
+  it("does not call a provider that cannot answer yet, and validates the input", async () => {
+    const w = await ready();
+    const closed = await checkByokModels(w.probed, w.ana, {
+      provider: "openai",
+      secret: "sk-private-1234",
+    });
+    expect(closed.ok && closed.value.models.every((m) => !m.available)).toBe(true);
+    expect(calls).toHaveLength(0);
+    for (const [input, field] of [
+      [{ provider: "nope", secret: "AIza-candidate-1234" }, "provider"],
+      [{ provider: "google", secret: "x" }, "secret"],
+      [{ provider: "google" }, "provider"], // nothing stored to use
+    ] as const) {
+      const r = await checkByokModels(w.probed, w.ana, input);
+      expect(!r.ok && r.error.details).toEqual({ fields: [field] });
+    }
+    const noProbe = await checkByokModels(w.deps, w.ana, {
+      provider: "google",
+      secret: "AIza-candidate-1234",
+    });
+    expect(!noProbe.ok && noProbe.error.code).toBe("INTERNAL_ERROR");
   });
 });
 
