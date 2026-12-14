@@ -68,6 +68,14 @@ module.exports = {
       to: { path: "^packages/adapters-", pathNot: "^packages/$1/src" },
     },
     {
+      name: "strands-sdk-isolated",
+      severity: "error",
+      comment:
+        "The Strands Agents SDK is an implementation detail of adapters-strands, as the model SDKs are of adapters-llm. Nothing else imports it.",
+      from: { path: "^(packages|apps)/", pathNot: "^packages/adapters-strands/" },
+      to: { path: "(^|/)@strands-agents/" },
+    },
+    {
       name: "sdk-isolated",
       severity: "error",
       comment:
