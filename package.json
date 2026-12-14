@@ -13,6 +13,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "tsc --noEmit -p tsconfig.json && pnpm -r run typecheck",
+    "dev": "tsx scripts/dev.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "deps:check": "depcruise --config .dependency-cruiser.cjs packages apps",

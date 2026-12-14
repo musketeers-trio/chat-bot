@@ -6,21 +6,45 @@ A multi-tenant, API-first chatbot platform in TypeScript. Custom-software compan
 
 ## Quick start
 
-Requires Node 22 LTS (`.nvmrc`) and pnpm 12 (pinned in `package.json`).
+Requires Node 22 LTS (`.nvmrc`), pnpm 12 (pinned in `package.json`) and Docker.
 
 ```bash
 corepack enable          # makes the pinned pnpm available
 pnpm install
-pnpm check               # lint + format + typecheck + architecture boundaries + tests
-pnpm infra:up            # Postgres, Redis, OTel collector, Jaeger (needs Docker)
+cp .env.example .env     # then fill in API_KEY, and GEMINI_API_KEY or LLM_PROVIDER=fake
+pnpm dev                 # infra + migrations + API + worker, in one tabbed console
 ```
 
-Copy `.env.example` to `.env` when the apps start reading configuration (Phase 1).
+### `pnpm dev`
+
+One command for local development (`scripts/dev.ts`). In order it:
+
+1. loads `.env` (it stops and says so if the file is missing);
+2. checks that Docker is running, and on Windows starts Docker Desktop if it is not;
+3. runs `docker compose up -d --wait` (Postgres, Redis, OTel collector, Jaeger);
+4. applies the database migrations;
+5. starts the API and the worker (only the API when `RUN_MODE=standalone`) and follows the infra logs.
+
+The output opens in a full-screen console with one tab per process, plus an `all` tab that shows every line with a colored prefix. A dot next to each tab is green while the process runs and red if it crashed.
+
+| Key                        | Action                                 |
+| -------------------------- | -------------------------------------- |
+| `1`-`9`, `←` / `→`, `Tab`  | Switch tab                             |
+| `↑` / `↓`, `PgUp` / `PgDn` | Scroll                                 |
+| `End`                      | Follow the output again                |
+| `r`                        | Restart the process of the current tab |
+| `c`                        | Clear the current tab                  |
+| `q`, `Ctrl+C`              | Stop the API and the worker, and exit  |
+
+The API listens on `http://127.0.0.1:3000` (`PORT`) and the trace UI on `http://localhost:16686`. Quitting leaves Postgres and Redis running; `pnpm infra:down` stops them. `pnpm dev --plain`, or any non-interactive terminal, prints prefixed lines instead of tabs.
+
+To run the pieces by hand instead: `pnpm infra:up`, `pnpm db:migrate`, `pnpm api`, `pnpm worker`. These do not load `.env` themselves, so the variables must already be in the environment.
 
 ## Commands
 
 | Command                            | What it does                                      |
 | ---------------------------------- | ------------------------------------------------- |
+| `pnpm dev`                         | Run everything locally in a tabbed console        |
 | `pnpm check`                       | Everything CI runs                                |
 | `pnpm test` / `test:watch`         | Vitest across all packages                        |
 | `pnpm typecheck`                   | `tsc --noEmit` in every package                   |
