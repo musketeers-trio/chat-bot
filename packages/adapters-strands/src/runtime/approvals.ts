@@ -36,7 +36,7 @@ export function requireApproval(agent: Agent, needsApproval: (tool: string) => b
     const digest = argumentsDigest(tool, event.toolUse.input);
     const answer = event.interrupt<ApprovalAnswer>({
       name: "approval",
-      reason: { tool, arguments: event.toolUse.input, digest },
+      reason: { tool, arguments: event.toolUse.input, digest, callId: event.toolUse.toolUseId },
     });
     if (answer.approved !== true) {
       event.cancel = "The person did not approve this call";

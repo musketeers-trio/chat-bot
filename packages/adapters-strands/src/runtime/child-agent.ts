@@ -10,6 +10,7 @@ import { PostgresStorage } from "../storage/postgres-storage";
 import { prefixed } from "../storage/prefixed";
 import type { SqlPool } from "../storage/sql";
 import { requireApproval } from "./approvals";
+import { restrictTools } from "./policy";
 
 export interface ChildAgentDeps {
   readonly tenantId: TenantId;
@@ -26,6 +27,8 @@ export interface ChildAgentDeps {
   readonly pool: SqlPool;
   /** The role to switch to in every transaction. Omit to use `chatbot_app`. */
   readonly role?: string;
+  /** Tools the company's policy denies for this run. Can only remove tools, never add. */
+  readonly deniedTools?: readonly string[];
 }
 
 /**
@@ -89,6 +92,10 @@ export async function createChildAgent(deps: ChildAgentDeps) {
     deps.definitions.filter((d) => d.requiresApproval === true).map((d) => d.name),
   );
   if (gated.size > 0) requireApproval(agent, (name) => gated.has(name));
+
+  if (deps.deniedTools !== undefined && deps.deniedTools.length > 0) {
+    restrictTools(agent, new Set(deps.deniedTools));
+  }
 
   await agent.initialize();
   return { agent, bridge };
