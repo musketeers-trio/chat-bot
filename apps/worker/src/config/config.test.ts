@@ -29,6 +29,25 @@ describe("worker config", () => {
     });
   });
 
+  it("keeps the durable engine unless the Strands one is asked for, for all or some tenants", () => {
+    expect(loadConfig(valid)).toMatchObject({
+      ok: true,
+      value: { agentEngine: "legacy", strandsTenantIds: [] },
+    });
+    expect(
+      loadConfig({ ...valid, AGENT_ENGINE: "strands", STRANDS_TENANT_IDS: " a ,b,, " }),
+    ).toMatchObject({
+      ok: true,
+      value: { agentEngine: "strands", strandsTenantIds: ["a", "b"] },
+    });
+  });
+
+  it("refuses an engine it does not know", () => {
+    const result = loadConfig({ ...valid, AGENT_ENGINE: "magic" });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.errors.join("\n")).toMatch(/AGENT_ENGINE/);
+  });
+
   it("fails fast and lists every problem, not just the first", () => {
     const result = loadConfig({ NODE_ENV: "staging", LOG_LEVEL: "loud" });
     expect(result.ok).toBe(false);

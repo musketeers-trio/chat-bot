@@ -27,7 +27,8 @@ const toolResultIds = (messages: readonly Message[]) =>
   idsOf(messages, (block) => (block.type === "toolResultBlock" ? block.toolUseId : undefined));
 
 /**
- * Picks up where a dead worker stopped.
+ * Picks up where a dead worker stopped. Settles what it left pending and returns the message that
+ * carries those results, or `undefined` when nothing is pending.
  *
  * Every call the run wrote down but never saw a result for is settled through the idempotent
  * bridge (the tenant answers a repeated key with its stored outcome, so nothing runs twice). If
@@ -37,10 +38,10 @@ const toolResultIds = (messages: readonly Message[]) =>
  *
  * Returns `undefined` when nothing is pending.
  */
-export async function recoverRun(
+export async function prepareRecovery(
   agent: Agent,
   bridge: SkillBridge,
-): Promise<AgentResult | undefined> {
+): Promise<Message | undefined> {
   const answered = toolResultIds(agent.messages);
   const pending = (await bridge.intentsOfRun()).filter((i) => !answered.has(i.toolUseId));
   if (pending.length === 0) return undefined;
@@ -61,5 +62,14 @@ export async function recoverRun(
 
   const results = [];
   for (const intent of pending) results.push(await bridge.settle(intent));
-  return agent.invoke([new Message({ role: "user", content: results })]);
+  return new Message({ role: "user", content: results });
+}
+
+/** `prepareRecovery`, then the loop continues with the settled results. */
+export async function recoverRun(
+  agent: Agent,
+  bridge: SkillBridge,
+): Promise<AgentResult | undefined> {
+  const results = await prepareRecovery(agent, bridge);
+  return results === undefined ? undefined : agent.invoke([results]);
 }

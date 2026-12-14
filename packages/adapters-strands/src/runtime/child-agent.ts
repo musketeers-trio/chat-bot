@@ -26,7 +26,7 @@ export interface ChildAgentDeps {
   readonly definitions: readonly ToolDefinition[];
   readonly pool: SqlPool;
   /** The role to switch to in every transaction. Omit to use `chatbot_app`. */
-  readonly role?: string;
+  readonly role?: string | null;
   /** Tools the company's policy denies for this run. Can only remove tools, never add. */
   readonly deniedTools?: readonly string[];
 }
@@ -38,7 +38,7 @@ export interface ChildAgentDeps {
  * Everything it persists goes through a `PostgresStorage` scoped to this tenant and this user.
  */
 export async function createChildAgent(deps: ChildAgentDeps) {
-  const options = deps.role === undefined ? {} : { role: deps.role };
+  const options = deps.role === undefined ? {} : { role: deps.role ?? undefined };
   const actor = { kind: "user", id: deps.userId } as const;
   // Two views of the same table: what this user owns, and what the company shares with everyone.
   // Row-level security makes the second one read-only for a user.

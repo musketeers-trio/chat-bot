@@ -35,7 +35,11 @@ describe.skipIf(!enabled)("on a real Postgres (Neon)", () => {
   const run = `r${String(Date.now())}`;
   // The connection already is `chatbot_app`, so no role switch inside the transaction.
   const storage = (tenant: string, actor: Actor, space: "own" | "company" = "own") =>
-    new PostgresStorage(pgPool(app), { tenantId: `${run}-${tenant}`, actor, space }, { role: undefined });
+    new PostgresStorage(
+      pgPool(app),
+      { tenantId: `${run}-${tenant}`, actor, space },
+      { role: undefined },
+    );
 
   beforeAll(async () => {
     owner = new Pool({ connectionString: OWNER_URL, max: 2 });
@@ -64,8 +68,12 @@ describe.skipIf(!enabled)("on a real Postgres (Neon)", () => {
     expect(await read(storage("b", user("u1")), "k")).toBeNull();
     expect(await read(storage("a", user("u2")), "k")).toBeNull();
     expect(await read(storage("a", user("u2"), "company"), "state/plan")).toBe("premium");
-    await expect(storage("a", user("u1"), "company").write("state/plan", bytes("free"))).rejects.toThrow();
-    await expect(storage("a", user("company"), "company").write("state/plan", bytes("free"))).rejects.toThrow();
+    await expect(
+      storage("a", user("u1"), "company").write("state/plan", bytes("free")),
+    ).rejects.toThrow();
+    await expect(
+      storage("a", user("company"), "company").write("state/plan", bytes("free")),
+    ).rejects.toThrow();
     expect(await read(storage("a", company, "company"), "state/plan")).toBe("premium");
   });
 
@@ -119,8 +127,6 @@ describe.skipIf(!enabled)("on a real Postgres (Neon)", () => {
         skills: new TenantSide(),
         definitions: [],
         pool,
-        // The connection already is the runtime role.
-        role: undefined as never,
       });
     const one = await build(new ScriptedLlm("w1", answers("uno")));
     const two = await build(new ScriptedLlm("w2", answers("dos")));

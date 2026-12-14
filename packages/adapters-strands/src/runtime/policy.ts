@@ -7,7 +7,7 @@ import { BeforeToolCallEvent, type Agent } from "@strands-agents/sdk";
 export function restrictTools(agent: Agent, denied: ReadonlySet<string>): void {
   agent.addHook(BeforeToolCallEvent, (event) => {
     if (denied.has(event.toolUse.name)) {
-      event.cancel = "This tool is not allowed by the company's policy";
+      event.cancel = `skill.error.not_allowed: ${event.toolUse.name} is not allowed by the company's policy`;
     }
   });
 }

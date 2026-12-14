@@ -25,6 +25,8 @@ export interface RunTurnDeps {
   readonly agent: Agent;
   readonly input: InvokeArgs;
   readonly limits: RunLimits;
+  /** The index of the first model call of this turn: the steps the run already has. */
+  readonly firstStep?: number;
   readonly emit: (event: RunEventPayload) => void;
   readonly activity?: { record(line: ActivityLine): void | Promise<void> };
 }
@@ -55,7 +57,7 @@ const LIMIT_OF_STOP: Readonly<Partial<Record<string, "max_steps" | "token_budget
  */
 export async function runTurn(deps: RunTurnDeps): Promise<TurnStatus> {
   const { agent, emit } = deps;
-  let step = 0;
+  let step = deps.firstStep ?? 0;
   let stepUsage = ZERO;
   let total = ZERO;
   const state = { timedOut: false };

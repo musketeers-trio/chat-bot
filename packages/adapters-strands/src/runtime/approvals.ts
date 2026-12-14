@@ -39,9 +39,10 @@ export function requireApproval(agent: Agent, needsApproval: (tool: string) => b
       reason: { tool, arguments: event.toolUse.input, digest, callId: event.toolUse.toolUseId },
     });
     if (answer.approved !== true) {
-      event.cancel = "The person did not approve this call";
+      event.cancel = `skill.error.rejected: The person did not confirm ${tool}`;
       return;
     }
-    if (answer.digest !== digest) event.cancel = "The approval was given for different arguments";
+    if (answer.digest !== digest)
+      event.cancel = `skill.error.rejected: The approval was given for different arguments`;
   });
 }

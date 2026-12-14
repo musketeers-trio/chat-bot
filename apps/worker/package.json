@@ -16,6 +16,7 @@
     "@chatbot/ports": "workspace:*",
     "@chatbot/adapters-llm": "workspace:*",
     "@chatbot/adapters-skills": "workspace:*",
+    "@chatbot/adapters-strands": "workspace:*",
     "@chatbot/adapters-egress": "workspace:*",
     "@chatbot/adapters-persistence": "workspace:*",
     "@chatbot/adapters-queue": "workspace:*",
