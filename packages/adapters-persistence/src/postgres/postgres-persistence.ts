@@ -234,6 +234,19 @@ function repositoriesFor(tenantId: TenantId, sql: SqlClient): TenantRepositories
       }));
     },
     delete: async (id) => {
+      // The agent's session of this conversation and the intents of its runs (not the user's
+      // memory: that belongs to the person, across conversations). Before the runs go, because the
+      // intents are found through them. `app.erase` is what lets this delete rows owned by a user.
+      await sql.query("SELECT set_config('app.erase', 'on', true)");
+      await sql.query(
+        `DELETE FROM agent_kv k WHERE k.tenant_id = $1::text AND (
+           starts_with(k.key, 'session/' || $2::text || '/')
+           OR EXISTS (
+             SELECT 1 FROM runs r
+              WHERE r.tenant_id::text = $1::text AND r.conversation_id::text = $2::text
+                AND starts_with(k.key, 'intents/' || r.id::text || '/')))`,
+        [tenantId, id],
+      );
       // Children first: the foreign keys point from steps, runs and items up to the conversation.
       await sql.query(
         `DELETE FROM steps WHERE tenant_id = $1

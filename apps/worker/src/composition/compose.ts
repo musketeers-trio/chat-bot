@@ -31,7 +31,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 
 import type { WorkerConfig } from "../config";
-import { createRunProcessor } from "../processors";
+import { createRunProcessor, createStrandsRunProcessor } from "../processors";
 
 /** Without a secrets key there are no skills: every call is a tool error, handed to the model as data. */
 const noSkills: SkillExecutor = {
@@ -133,7 +133,24 @@ export function composeWorker(config: WorkerConfig): ComposedWorker {
   };
 
   return {
-    start: () => queue.start(createRunProcessor(engine)),
+    start: () => {
+      const legacy = createRunProcessor(engine);
+      // The durable engine stays the default and the fallback; Strands only takes what it supports.
+      logger.info("worker.engine", {
+        engine: config.agentEngine,
+        tenants: config.strandsTenantIds.length === 0 ? "all" : config.strandsTenantIds.length,
+      });
+      return queue.start(
+        config.agentEngine === "strands"
+          ? createStrandsRunProcessor({
+              engine,
+              pool: pgPool(pool),
+              legacy,
+              tenants: new Set(config.strandsTenantIds),
+            })
+          : legacy,
+      );
+    },
     stop: async () => {
       await queue.shutdown();
       await telemetry?.shutdown();

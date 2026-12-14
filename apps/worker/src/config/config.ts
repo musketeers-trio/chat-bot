@@ -20,6 +20,10 @@ export interface WorkerConfig {
    * try one against a server on this machine. Refused in production.
    */
   readonly egressAllowLocal: boolean;
+  /** Which engine runs the agent loop. `legacy` is the durable engine in `application`. */
+  readonly agentEngine: "legacy" | "strands";
+  /** With `strands`: only these tenants use it. Empty means every tenant. */
+  readonly strandsTenantIds: readonly string[];
 }
 
 export type ConfigResult =
@@ -75,6 +79,11 @@ export function loadConfig(env: Env): ConfigResult {
     errors.push("EGRESS_ALLOW_LOCAL must not be set in production");
   }
   const otelServiceName = env["OTEL_SERVICE_NAME"] ?? "chatbot-worker";
+  const agentEngine = oneOf("AGENT_ENGINE", ["legacy", "strands"], "legacy");
+  const strandsTenantIds = (env["STRANDS_TENANT_IDS"] ?? "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter((id) => id !== "");
 
   const rawConcurrency = env["WORKER_CONCURRENCY"] ?? "1";
   const concurrency = Number(rawConcurrency);
@@ -105,6 +114,8 @@ export function loadConfig(env: Env): ConfigResult {
         env["BOT_SYSTEM_PROMPT"] ??
         "You are a helpful assistant. Answer briefly and in the user's language.",
       egressAllowLocal,
+      agentEngine,
+      strandsTenantIds,
       ...(secretsKek === "" ? {} : { secretsKek }),
     },
   };
