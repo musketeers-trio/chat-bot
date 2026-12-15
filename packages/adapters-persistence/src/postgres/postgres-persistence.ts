@@ -191,6 +191,24 @@ export class PostgresPersistence implements Persistence {
 }
 
 function repositoriesFor(tenantId: TenantId, sql: SqlClient): TenantRepositories {
+  /** The threads one owner has, most recently active first. `column` is one of two fixed names. */
+  const listSummaries = async (column: "user_id" | "end_user_id", owner: string) => {
+    const { rows } = await sql.query<ConversationRow & { updated_ms: string }>(
+      `SELECT c.id, c.bot_version_id, c.status, c.user_id, c.title, c.end_user_id,
+              ${MS("c.created_at")} AS created_ms,
+              ${MS("COALESCE(MAX(i.created_at), c.created_at)")} AS updated_ms
+         FROM conversations c
+         LEFT JOIN items i ON i.tenant_id = c.tenant_id AND i.conversation_id = c.id
+        WHERE c.tenant_id = $1 AND c.${column} = $2
+        GROUP BY c.tenant_id, c.id
+        ORDER BY COALESCE(MAX(i.created_at), c.created_at) DESC`,
+      [tenantId, owner],
+    );
+    return rows.map((row) => ({
+      conversation: toConversation(tenantId, row),
+      updatedAt: asInstant(num(row.updated_ms)),
+    }));
+  };
   const conversations: ConversationRepository = {
     create: async (c: Conversation) => {
       await sql.query(
@@ -216,23 +234,8 @@ function repositoriesFor(tenantId: TenantId, sql: SqlClient): TenantRepositories
       const row = rows[0];
       return row === undefined ? undefined : toConversation(tenantId, row);
     },
-    listByUser: async (userId) => {
-      const { rows } = await sql.query<ConversationRow & { updated_ms: string }>(
-        `SELECT c.id, c.bot_version_id, c.status, c.user_id, c.title, c.end_user_id,
-                ${MS("c.created_at")} AS created_ms,
-                ${MS("COALESCE(MAX(i.created_at), c.created_at)")} AS updated_ms
-           FROM conversations c
-           LEFT JOIN items i ON i.tenant_id = c.tenant_id AND i.conversation_id = c.id
-          WHERE c.tenant_id = $1 AND c.user_id = $2
-          GROUP BY c.tenant_id, c.id
-          ORDER BY COALESCE(MAX(i.created_at), c.created_at) DESC`,
-        [tenantId, userId],
-      );
-      return rows.map((row) => ({
-        conversation: toConversation(tenantId, row),
-        updatedAt: asInstant(num(row.updated_ms)),
-      }));
-    },
+    listByUser: (userId) => listSummaries("user_id", userId),
+    listByEndUser: (endUserId) => listSummaries("end_user_id", endUserId),
     delete: async (id) => {
       // The agent's session of this conversation and the intents of its runs (not the user's
       // memory: that belongs to the person, across conversations). Before the runs go, because the

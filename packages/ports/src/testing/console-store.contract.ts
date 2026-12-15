@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { ApiKeyRecord, CompanyRecord, ConsoleStore, UserRecord } from "../console";
+import type {
+  ApiKeyRecord,
+  CompanyRecord,
+  ConsoleStore,
+  EndUserTokenRecord,
+  UserRecord,
+} from "../console";
 
 export interface ConsoleStoreHarness {
   readonly store: ConsoleStore;
@@ -210,6 +216,64 @@ export function consoleStoreContract(
       await store.appendLog({ id: "00000000-0000-4000-8000-0000000000d2", at: 3, text: "third" });
       await store.appendLog({ id: "00000000-0000-4000-8000-0000000000d3", at: 2, text: "second" });
       expect((await store.listLog(2)).map((l) => l.text)).toEqual(["third", "second"]);
+    });
+
+    describe("end-user tokens", () => {
+      const token = (over: Partial<EndUserTokenRecord> = {}): EndUserTokenRecord => ({
+        id: "00000000-0000-4000-8000-0000000000e1",
+        companyId: company().id,
+        externalId: "cust-42",
+        kind: "identified",
+        attributes: { plan: "pro", seats: 3, vip: true },
+        tokenHash: "eu-sha-1",
+        createdAt: 5_000,
+        expiresAt: 5_000 + 900_000,
+        ...over,
+      });
+
+      it("finds a token by the hash of its secret, with its attributes, and knows no other", async () => {
+        const store = await open();
+        await store.createCompanyAccount(company(), user());
+        await store.saveEndUserToken(token());
+        expect(await store.findEndUserTokenByHash("eu-sha-1")).toEqual(token());
+        expect(await store.findEndUserTokenByHash("nope")).toBeUndefined();
+      });
+
+      it("revokes only the tokens of that person in that company", async () => {
+        const store = await open();
+        await store.createCompanyAccount(company(), user());
+        await store.createCompanyAccount(
+          company({
+            id: "00000000-0000-4000-8000-0000000000c2",
+            name: "Other",
+            adminEmail: "o@o.co",
+          }),
+          user({
+            id: "00000000-0000-4000-8000-0000000000a2",
+            email: "o@o.co",
+            companyId: "00000000-0000-4000-8000-0000000000c2",
+          }),
+        );
+        await store.saveEndUserToken(token());
+        await store.saveEndUserToken(
+          token({
+            id: "00000000-0000-4000-8000-0000000000e2",
+            tokenHash: "eu-sha-2",
+            externalId: "cust-7",
+          }),
+        );
+        await store.saveEndUserToken(
+          token({
+            id: "00000000-0000-4000-8000-0000000000e3",
+            tokenHash: "eu-sha-3",
+            companyId: "00000000-0000-4000-8000-0000000000c2",
+          }),
+        );
+        await store.revokeEndUserTokens(company().id, "cust-42", 6_000);
+        expect((await store.findEndUserTokenByHash("eu-sha-1"))?.revokedAt).toBe(6_000);
+        expect((await store.findEndUserTokenByHash("eu-sha-2"))?.revokedAt).toBeUndefined();
+        expect((await store.findEndUserTokenByHash("eu-sha-3"))?.revokedAt).toBeUndefined();
+      });
     });
 
     it("saves settings per user and overwrites them", async () => {

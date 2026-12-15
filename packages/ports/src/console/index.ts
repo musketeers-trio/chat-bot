@@ -72,6 +72,40 @@ export interface ApiKeyRecord {
   readonly revokedAt?: number;
 }
 
+/** What the company says about a person. Only the company's signed backend call sets it. */
+export type EndUserAttributes = Readonly<Record<string, string | number | boolean>>;
+
+/**
+ * A short-lived credential for one of a company's own users (ADR 0010, 0011). It stands for that
+ * person only. Not the company's own credential for its API (`end_user.token`).
+ */
+export interface EndUserTokenRecord {
+  readonly id: string;
+  readonly companyId: string;
+  /** The company's own id for the person. */
+  readonly externalId: string;
+  /** Reserved so a guest token can join later without a rewrite. Only `identified` exists. */
+  readonly kind: "identified";
+  readonly attributes: EndUserAttributes;
+  /** SHA-256 of the secret. The secret itself is shown once and never stored. */
+  readonly tokenHash: string;
+  readonly createdAt: number;
+  readonly expiresAt: number;
+  readonly revokedAt?: number;
+}
+
+export interface MintedEndUserToken {
+  /** Shown once to the company's backend. Never stored. */
+  readonly secret: string;
+  readonly tokenHash: string;
+}
+
+/** Randomness and hashing for end-user tokens (the application layer may not use either). */
+export interface EndUserTokenMinter {
+  mint(): MintedEndUserToken;
+  hash(secret: string): string;
+}
+
 export interface LogRecord {
   readonly id: string;
   readonly at: number;
@@ -104,6 +138,12 @@ export interface ConsoleStore {
   saveKey(key: ApiKeyRecord): Promise<void>;
   /** Lookup by the hash of a presented secret. Revoked keys are returned too. */
   findKeyByHash(keyHash: string): Promise<ApiKeyRecord | undefined>;
+
+  saveEndUserToken(token: EndUserTokenRecord): Promise<void>;
+  /** Lookup by the hash of a presented secret. Expired and revoked tokens are returned too. */
+  findEndUserTokenByHash(tokenHash: string): Promise<EndUserTokenRecord | undefined>;
+  /** Revokes every token of that person in that company. Other people and companies are untouched. */
+  revokeEndUserTokens(companyId: string, externalId: string, at: number): Promise<void>;
 
   /** Append-only. */
   appendLog(entry: LogRecord): Promise<void>;

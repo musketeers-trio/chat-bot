@@ -16,6 +16,7 @@ Architecture Decision Records. One short file per decision, numbered, never rewr
 | [0008](0008-no-platform-key-fallback.md)          | No fallback to platform LLM keys                                          | Proposed          | Data residency (#10)                |
 | [0009](0009-adopt-api-standard.md)                | Adopt the team API standard                                               | Accepted          | Decision 4, signature scheme        |
 | [0010](0010-end-user-identity-platform-tokens.md) | End-user identity through platform-issued tokens                          | Accepted          | Token format, lifetime              |
+| [0011](0011-embeddable-chat-widget.md)            | Embeddable chat widget served by the platform                             | Proposed          | Guest mode, signature scheme        |
 
 ## Writing a new ADR
 

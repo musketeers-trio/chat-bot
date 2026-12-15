@@ -4,6 +4,7 @@ import type {
   Conversation,
   ConversationId,
   DomainError,
+  EndUserId,
   Instant,
   Item,
   NewItem,
@@ -29,6 +30,8 @@ export interface ConversationRepository {
   get(id: ConversationId): Promise<Conversation | undefined>;
   /** The user's threads, most recently active first. */
   listByUser(userId: string): Promise<readonly ConversationSummary[]>;
+  /** The threads opened for one of a company's own people (`end_user_id`), most recent first. */
+  listByEndUser(endUserId: EndUserId): Promise<readonly ConversationSummary[]>;
   rename(id: ConversationId, title: string): Promise<void>;
   /**
    * Removes the conversation with everything that belongs to it: items, runs and steps. It is
