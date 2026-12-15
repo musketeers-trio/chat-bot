@@ -3,6 +3,7 @@ import type {
   ByokSummary,
   CompanyRecord,
   ConsoleStore,
+  EndUserTokenRecord,
   Limits,
   LogRecord,
   Rules,
@@ -97,6 +98,34 @@ const toKey = (r: KeyRow): ApiKeyRecord => ({
   keyHash: r.key_hash,
   createdBy: r.created_by,
   createdAt: Number(r.created_ms),
+  ...(r.revoked_ms === null ? {} : { revokedAt: Number(r.revoked_ms) }),
+});
+
+interface EndUserTokenRow {
+  id: string;
+  company_id: string;
+  external_id: string;
+  kind: EndUserTokenRecord["kind"];
+  attributes: EndUserTokenRecord["attributes"];
+  token_hash: string;
+  created_ms: string;
+  expires_ms: string;
+  revoked_ms: string | null;
+}
+
+const END_USER_TOKEN_COLUMNS = `id, company_id, external_id, kind, attributes, token_hash,
+  ${MS("created_at")} AS created_ms, ${MS("expires_at")} AS expires_ms,
+  ${MS("revoked_at")} AS revoked_ms`;
+
+const toEndUserToken = (r: EndUserTokenRow): EndUserTokenRecord => ({
+  id: r.id,
+  companyId: r.company_id,
+  externalId: r.external_id,
+  kind: r.kind,
+  attributes: r.attributes,
+  tokenHash: r.token_hash,
+  createdAt: Number(r.created_ms),
+  expiresAt: Number(r.expires_ms),
   ...(r.revoked_ms === null ? {} : { revokedAt: Number(r.revoked_ms) }),
 });
 
@@ -266,6 +295,42 @@ export class PostgresConsoleStore implements ConsoleStore {
       [keyHash],
     );
     return rows[0] === undefined ? undefined : toKey(rows[0]);
+  }
+
+  async saveEndUserToken(t: EndUserTokenRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO end_user_tokens
+         (id, company_id, external_id, kind, attributes, token_hash, created_at, expires_at, revoked_at)
+       VALUES ($1, $2, $3, $4, $5, $6, ${TS("$7")}, ${TS("$8")}, ${TS("$9")})
+       ON CONFLICT (id) DO UPDATE SET revoked_at = EXCLUDED.revoked_at`,
+      [
+        t.id,
+        t.companyId,
+        t.externalId,
+        t.kind,
+        JSON.stringify(t.attributes),
+        t.tokenHash,
+        t.createdAt,
+        t.expiresAt,
+        t.revokedAt ?? null,
+      ],
+    );
+  }
+
+  async findEndUserTokenByHash(tokenHash: string): Promise<EndUserTokenRecord | undefined> {
+    const { rows } = await this.pool.query<EndUserTokenRow>(
+      `SELECT ${END_USER_TOKEN_COLUMNS} FROM end_user_tokens WHERE token_hash = $1`,
+      [tokenHash],
+    );
+    return rows[0] === undefined ? undefined : toEndUserToken(rows[0]);
+  }
+
+  async revokeEndUserTokens(companyId: string, externalId: string, at: number): Promise<void> {
+    await this.pool.query(
+      `UPDATE end_user_tokens SET revoked_at = ${TS("$3")}
+       WHERE company_id = $1 AND external_id = $2 AND revoked_at IS NULL`,
+      [companyId, externalId, at],
+    );
   }
 
   async appendLog(entry: LogRecord): Promise<void> {

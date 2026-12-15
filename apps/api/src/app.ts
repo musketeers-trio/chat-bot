@@ -15,6 +15,7 @@ import {
   decideApproval,
   handleMessage,
   listRunApprovals,
+  mintEndUserToken,
   startConversation,
   type ActivityRecorder,
   type ConsoleDeps,
@@ -57,10 +58,32 @@ declare module "fastify" {
     tenantId: TenantId;
     /** Set when the request was made with a company API key; empty for the console's shared key. */
     companyId: string;
+    /** Who made the call: a company (or the console) with its key, or a person with an end-user token. */
+    audience: "tenant" | "end_user";
+    /** The company's own id for the person, for an end-user token; empty otherwise. */
+    endUserId: string;
   }
 }
 
 const PREFIX = "/api/v1";
+
+/**
+ * The only routes an end-user token reaches (ADR 0010: one token, one audience). Everything else
+ * answers 404, so a person cannot tell the console's routes from missing ones. Approving is not
+ * here on purpose: only the company decides an approval (decision 3, 2026-12-15). A person can
+ * read the pending approvals of their own run, so the chat can show it is waiting.
+ */
+const END_USER_ROUTES: readonly (readonly [method: string, path: RegExp])[] = [
+  ["POST", /^\/api\/v1\/conversations$/],
+  ["GET", /^\/api\/v1\/conversations$/],
+  ["GET", /^\/api\/v1\/conversations\/[^/]+\/messages$/],
+  ["POST", /^\/api\/v1\/conversations\/[^/]+\/messages$/],
+  ["GET", /^\/api\/v1\/runs\/[^/]+$/],
+  ["POST", /^\/api\/v1\/runs\/[^/]+\/cancel$/],
+  ["GET", /^\/api\/v1\/runs\/[^/]+\/approvals$/],
+  ["GET", /^\/api\/v1\/runs\/[^/]+\/events$/],
+];
+const END_USER_TOKEN_PREFIX = "eu_";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
 const MAX_TEXT = 8_000;
@@ -153,6 +176,8 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
   app.decorateRequest("requestId", "");
   app.decorateRequest("tenantId", "" as TenantId);
   app.decorateRequest("companyId", "");
+  app.decorateRequest("audience", "tenant");
+  app.decorateRequest("endUserId", "");
 
   /**
    * Who is calling. The console's server sends the shared key (and names the person with
@@ -161,17 +186,48 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
    */
   const authenticate = async (
     token: string,
-  ): Promise<{ tenantId: TenantId; companyId: string } | undefined> => {
+  ): Promise<
+    | {
+        tenantId: TenantId;
+        companyId: string;
+        audience: "tenant" | "end_user";
+        endUserId: string;
+      }
+    | undefined
+  > => {
     // Compare digests so the check takes the same time for any wrong key.
     if (timingSafeEqual(digest(token), expected)) {
-      return { tenantId: config.tenantId, companyId: "" };
+      return { tenantId: config.tenantId, companyId: "", audience: "tenant", endUserId: "" };
     }
-    if (!token.startsWith("mk_live_") || deps.console === undefined) return undefined;
+    if (deps.console === undefined) return undefined;
+    if (token.startsWith(END_USER_TOKEN_PREFIX)) {
+      // Wrong, expired, revoked and suspended-company all end the same way: undefined.
+      if (deps.console.endUserMinter === undefined) return undefined;
+      const record = await deps.console.store.findEndUserTokenByHash(
+        deps.console.endUserMinter.hash(token),
+      );
+      if (record === undefined || record.revokedAt !== undefined) return undefined;
+      if (record.expiresAt <= deps.clock.now()) return undefined;
+      const owner = await deps.console.store.getCompany(record.companyId);
+      if (owner?.status !== "approved") return undefined;
+      return {
+        tenantId: asTenantId(owner.id),
+        companyId: owner.id,
+        audience: "end_user",
+        endUserId: record.externalId,
+      };
+    }
+    if (!token.startsWith("mk_live_")) return undefined;
     const key = await deps.console.store.findKeyByHash(deps.console.minter.hash(token));
     if (key === undefined || key.revokedAt !== undefined) return undefined;
     const company = await deps.console.store.getCompany(key.companyId);
     if (company?.status !== "approved") return undefined;
-    return { tenantId: asTenantId(company.id), companyId: company.id };
+    return {
+      tenantId: asTenantId(company.id),
+      companyId: company.id,
+      audience: "tenant",
+      endUserId: "",
+    };
   };
 
   app.addHook("onRequest", async (request, reply) => {
@@ -208,6 +264,19 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
     }
     request.tenantId = who.tenantId;
     request.companyId = who.companyId;
+    request.audience = who.audience;
+    request.endUserId = who.endUserId;
+
+    if (who.audience === "end_user") {
+      const path = request.url.split("?")[0] ?? "";
+      if (
+        !END_USER_ROUTES.some(([method, route]) => method === request.method && route.test(path))
+      ) {
+        return reply
+          .code(404)
+          .send(failure(request, domainError("RESOURCE_NOT_FOUND", "Route not found", "tenant")));
+      }
+    }
   });
 
   app.setNotFoundHandler((request, reply) => {
@@ -283,6 +352,11 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
       r.conversations.get(id as never),
     );
     if (conversation === undefined) throw notFound("Conversation");
+    if (request.audience === "end_user") {
+      // A person sees only the threads opened for them: same company (the tenant above) and the same id.
+      if (conversation.endUserId !== request.endUserId) throw notFound("Conversation");
+      return conversation;
+    }
     if (conversation.userId !== undefined && conversation.userId !== caller) {
       throw notFound("Conversation");
     }
@@ -313,9 +387,40 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
     ...(deps.console?.secrets === undefined ? {} : { secrets: deps.console.secrets }),
   };
 
+  /**
+   * The company's backend vouches for one of its people and gets a short-lived token for them
+   * (ADR 0010). Only a company key can ask: the console's shared key has no company, and a
+   * person's own token never reaches this route.
+   */
+  app.post(`${PREFIX}/end-user-tokens`, async (request, reply) => {
+    if (request.companyId === "" || deps.console === undefined) throw notFound("Resource");
+    const raw = (request.body as { end_user?: unknown } | undefined)?.end_user;
+    const endUser =
+      typeof raw === "object" && raw !== null && !Array.isArray(raw)
+        ? (raw as { external_id?: unknown; attributes?: unknown })
+        : {};
+    const minted = unwrap(
+      await mintEndUserToken(deps.console, {
+        companyId: request.companyId,
+        externalId: endUser.external_id,
+        ...("attributes" in endUser ? { attributes: endUser.attributes } : {}),
+      }),
+    );
+    void reply.code(201).header("Cache-Control", "no-store");
+    return envelope(request, {
+      token: minted.token,
+      kind: minted.kind,
+      external_id: minted.externalId,
+      expires_at: new Date(minted.expiresAt).toISOString(),
+    });
+  });
+
   app.post(`${PREFIX}/conversations`, async (request, reply) => {
-    const endUserId = endUserIdOf(request.body);
-    const endUser = endUserTokenOf(request.body, endUserId !== undefined);
+    // A person's token fixes who is talking; nothing in the body can name somebody else or hand
+    // over a credential.
+    const viaToken = request.audience === "end_user";
+    const endUserId = viaToken ? asEndUserId(request.endUserId) : endUserIdOf(request.body);
+    const endUser = viaToken ? undefined : endUserTokenOf(request.body, endUserId !== undefined);
     const userId = await callerOf(request);
     const conversation = unwrap(
       await startConversation(withSecrets, {
@@ -336,15 +441,26 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
   });
 
   app.get(`${PREFIX}/conversations`, async (request) => {
-    // The list is per console user. With a company key keep the id you got when you created it.
-    if (request.companyId !== "") throw notFound("Conversation list");
-    const userId = await callerOf(request);
-    if (userId === undefined) {
-      throw new ApiError(domainError("UNAUTHENTICATED", "Sign in to continue", "tenant"));
+    // A person lists the threads opened for them, so the chat can resume after a reload.
+    // Otherwise the list is per console user; with a company key keep the id you got on creation.
+    let list;
+    if (request.audience === "end_user") {
+      // A person never carries a console user: `callerOf` refuses the header (401), like every route.
+      await callerOf(request);
+      const endUserId = asEndUserId(request.endUserId);
+      list = await deps.persistence.withTenant(request.tenantId, (r) =>
+        r.conversations.listByEndUser(endUserId),
+      );
+    } else {
+      if (request.companyId !== "") throw notFound("Conversation list");
+      const userId = await callerOf(request);
+      if (userId === undefined) {
+        throw new ApiError(domainError("UNAUTHENTICATED", "Sign in to continue", "tenant"));
+      }
+      list = await deps.persistence.withTenant(request.tenantId, (r) =>
+        r.conversations.listByUser(userId),
+      );
     }
-    const list = await deps.persistence.withTenant(request.tenantId, (r) =>
-      r.conversations.listByUser(userId),
-    );
     return envelope(
       request,
       list.map(({ conversation, updatedAt }) => ({
@@ -412,7 +528,7 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
         ),
       );
     }
-    const endUser = endUserTokenOf(request.body);
+    const endUser = request.audience === "end_user" ? undefined : endUserTokenOf(request.body);
     const accepted = unwrap(
       await handleMessage(withSecrets, {
         tenantId: request.tenantId,

@@ -2,6 +2,7 @@ import type {
   ApiKeyRecord,
   CompanyRecord,
   ConsoleStore,
+  EndUserTokenRecord,
   LogRecord,
   PasswordHasher,
   UserRecord,
@@ -12,6 +13,7 @@ export class InMemoryConsoleStore implements ConsoleStore {
   private readonly users = new Map<string, UserRecord>();
   private readonly companies = new Map<string, CompanyRecord>();
   private readonly keys = new Map<string, ApiKeyRecord>();
+  private readonly endUserTokens = new Map<string, EndUserTokenRecord>();
   private readonly log: LogRecord[] = [];
   private readonly settings = new Map<string, Record<string, unknown>>();
   private readonly byokSecrets = new Map<string, string>();
@@ -87,6 +89,24 @@ export class InMemoryConsoleStore implements ConsoleStore {
 
   findKeyByHash(keyHash: string): Promise<ApiKeyRecord | undefined> {
     return Promise.resolve([...this.keys.values()].find((k) => k.keyHash === keyHash));
+  }
+
+  saveEndUserToken(token: EndUserTokenRecord): Promise<void> {
+    this.endUserTokens.set(token.id, token);
+    return Promise.resolve();
+  }
+
+  findEndUserTokenByHash(tokenHash: string): Promise<EndUserTokenRecord | undefined> {
+    return Promise.resolve([...this.endUserTokens.values()].find((t) => t.tokenHash === tokenHash));
+  }
+
+  revokeEndUserTokens(companyId: string, externalId: string, at: number): Promise<void> {
+    for (const token of this.endUserTokens.values()) {
+      if (token.companyId === companyId && token.externalId === externalId) {
+        this.endUserTokens.set(token.id, { ...token, revokedAt: at });
+      }
+    }
+    return Promise.resolve();
   }
 
   appendLog(entry: LogRecord): Promise<void> {

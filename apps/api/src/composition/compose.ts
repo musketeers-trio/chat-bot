@@ -1,6 +1,11 @@
 import { createProviderProbe } from "@chatbot/adapters-llm";
 import { createLogger } from "@chatbot/adapters-observability";
-import { AesGcmSecretBox, NodeApiKeyMinter, ScryptPasswordHasher } from "@chatbot/adapters-crypto";
+import {
+  AesGcmSecretBox,
+  NodeApiKeyMinter,
+  NodeEndUserTokenMinter,
+  ScryptPasswordHasher,
+} from "@chatbot/adapters-crypto";
 import {
   SafeEgressClient,
   StandardWebhookSigner,
@@ -52,6 +57,7 @@ export const consoleDeps = (
   persistence: new PostgresPersistence(pgPool(pool)),
   hasher: new ScryptPasswordHasher(),
   minter: new NodeApiKeyMinter(),
+  endUserMinter: new NodeEndUserTokenMinter(),
   clock,
   ids,
   ...(secretsKek === undefined ? {} : { secrets: new AesGcmSecretBox(secretsKek) }),

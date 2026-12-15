@@ -4,6 +4,7 @@ import type {
   ClientEventLog,
   Clock,
   ConsoleStore,
+  EndUserTokenMinter,
   IdGenerator,
   PasswordHasher,
   Persistence,
@@ -32,6 +33,8 @@ export interface ConsoleDeps {
   readonly store: ConsoleStore;
   readonly hasher: PasswordHasher;
   readonly minter: ApiKeyMinter;
+  /** Mints the tokens of a company's own users. Without it the mint route is unavailable. */
+  readonly endUserMinter?: EndUserTokenMinter;
   readonly clock: Clock;
   readonly ids: IdGenerator;
   /** Encrypts the companies' provider keys. Without it, saving one is refused (never stored plain). */

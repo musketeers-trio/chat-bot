@@ -4,6 +4,7 @@ import {
   asEndUserId,
   asInstant,
   asRunId,
+  type Conversation,
   type TenantId,
 } from "@chatbot/domain";
 import { describe, expect, it } from "vitest";
@@ -117,6 +118,49 @@ export function persistenceContract(name: string, create: () => Promise<Persiste
         });
         await p.withTenant(TENANT_B, async (r) => {
           expect(await r.conversations.listByUser(ana)).toEqual([]);
+        });
+      }));
+
+    it("lists only the person's conversations by end-user id, most recently active first, within the tenant", () =>
+      withHarness(async (p) => {
+        const conv = (name: string, over: Partial<Conversation>, createdAt: number) =>
+          sampleConversation({
+            id: asConversationId(uuidFor(name)),
+            createdAt: asInstant(createdAt),
+            ...over,
+          });
+        const older = conv("eu-older", { endUserId: asEndUserId("cust-1") }, 10);
+        const newer = conv("eu-newer", { endUserId: asEndUserId("cust-1") }, 20);
+        await p.withTenant(TENANT_A, async (r) => {
+          await r.conversations.create(older);
+          await r.conversations.create(newer);
+          await r.conversations.create(conv("eu-other", { endUserId: asEndUserId("cust-2") }, 30));
+          // Neither a console user's thread nor one that names no person is anybody's.
+          await r.conversations.create(
+            conv("eu-console", { userId: "00000000-0000-4000-8000-0000000000a1" }, 40),
+          );
+          await r.conversations.create(conv("eu-none", {}, 50));
+          expect(
+            (await r.conversations.listByEndUser(asEndUserId("cust-1"))).map(
+              (s) => s.conversation.id,
+            ),
+          ).toEqual([newer.id, older.id]);
+          await r.items.append([
+            sampleUserItem("eu-m", "hi", { conversationId: older.id, createdAt: asInstant(99) }),
+          ]);
+          expect(
+            (await r.conversations.listByEndUser(asEndUserId("cust-1"))).map((s) => [
+              s.conversation.id,
+              s.updatedAt,
+            ]),
+          ).toEqual([
+            [older.id, 99],
+            [newer.id, 20],
+          ]);
+          expect(await r.conversations.listByEndUser(asEndUserId("nobody"))).toEqual([]);
+        });
+        await p.withTenant(TENANT_B, async (r) => {
+          expect(await r.conversations.listByEndUser(asEndUserId("cust-1"))).toEqual([]);
         });
       }));
 
