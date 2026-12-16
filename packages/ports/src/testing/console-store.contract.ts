@@ -4,6 +4,7 @@ import type {
   ApiKeyRecord,
   CompanyRecord,
   ConsoleStore,
+  EmbedConfigRecord,
   EndUserTokenRecord,
   UserRecord,
 } from "../console";
@@ -273,6 +274,69 @@ export function consoleStoreContract(
         expect((await store.findEndUserTokenByHash("eu-sha-1"))?.revokedAt).toBe(6_000);
         expect((await store.findEndUserTokenByHash("eu-sha-2"))?.revokedAt).toBeUndefined();
         expect((await store.findEndUserTokenByHash("eu-sha-3"))?.revokedAt).toBeUndefined();
+      });
+    });
+
+    describe("embed configuration", () => {
+      const other = () =>
+        company({
+          id: "00000000-0000-4000-8000-0000000000c2",
+          name: "Other",
+          adminEmail: "o@o.co",
+        });
+      const otherUser = () =>
+        user({
+          id: "00000000-0000-4000-8000-0000000000a2",
+          email: "o@o.co",
+          companyId: "00000000-0000-4000-8000-0000000000c2",
+        });
+      const config = (over: Partial<EmbedConfigRecord> = {}): EmbedConfigRecord => ({
+        companyId: company().id,
+        theme: "dark",
+        greeting: "Hola, ¿en qué te ayudo?",
+        allowedOrigins: ["https://app.acme.co", "https://acme.co:8443"],
+        updatedAt: 7_000,
+        ...over,
+      });
+
+      it("has none until the company saves one, then replaces it as a whole", async () => {
+        const store = await open();
+        await store.createCompanyAccount(company(), user());
+        expect(await store.getEmbedConfig(company().id)).toBeUndefined();
+        await store.saveEmbedConfig(config());
+        expect(await store.getEmbedConfig(company().id)).toEqual(config());
+        await store.saveEmbedConfig(config({ allowedOrigins: [], greeting: "", updatedAt: 8_000 }));
+        expect(await store.getEmbedConfig(company().id)).toEqual(
+          config({ allowedOrigins: [], greeting: "", updatedAt: 8_000 }),
+        );
+      });
+
+      it("keeps each company's configuration apart", async () => {
+        const store = await open();
+        await store.createCompanyAccount(company(), user());
+        await store.createCompanyAccount(other(), otherUser());
+        await store.saveEmbedConfig(config());
+        expect(await store.getEmbedConfig(other().id)).toBeUndefined();
+      });
+
+      it("says whether an origin is listed by an approved company, matching it exactly", async () => {
+        const store = await open();
+        await store.createCompanyAccount(company({ status: "approved" }), user());
+        await store.createCompanyAccount(other(), otherUser());
+        await store.saveEmbedConfig(config());
+        await store.saveEmbedConfig(
+          config({ companyId: other().id, allowedOrigins: ["https://pending.example"] }),
+        );
+        expect(await store.isEmbedOriginListed("https://app.acme.co")).toBe(true);
+        expect(await store.isEmbedOriginListed("https://acme.co:8443")).toBe(true);
+        // Not exact: other port, other scheme, a parent or a look-alike host, another case.
+        expect(await store.isEmbedOriginListed("https://acme.co")).toBe(false);
+        expect(await store.isEmbedOriginListed("http://app.acme.co")).toBe(false);
+        expect(await store.isEmbedOriginListed("https://app.acme.co.evil.test")).toBe(false);
+        expect(await store.isEmbedOriginListed("https://APP.acme.co")).toBe(false);
+        expect(await store.isEmbedOriginListed("https://app.acme.co%")).toBe(false);
+        // A company that is not approved does not count.
+        expect(await store.isEmbedOriginListed("https://pending.example")).toBe(false);
       });
     });
 

@@ -58,6 +58,7 @@ export const consoleDeps = (
   hasher: new ScryptPasswordHasher(),
   minter: new NodeApiKeyMinter(),
   endUserMinter: new NodeEndUserTokenMinter(),
+  allowLocalOrigins: egressAllowLocal,
   clock,
   ids,
   ...(secretsKek === undefined ? {} : { secrets: new AesGcmSecretBox(secretsKek) }),

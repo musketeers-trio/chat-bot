@@ -16,6 +16,7 @@ import {
   handleMessage,
   listRunApprovals,
   mintEndUserToken,
+  originAllowedFor,
   startConversation,
   type ActivityRecorder,
   type ConsoleDeps,
@@ -235,14 +236,25 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
     request.requestId = typeof sent === "string" && REQUEST_ID.test(sent) ? sent : deps.ids.next();
     void reply.header("X-Request-Id", request.requestId);
 
+    // The platform's own consoles (CORS_ORIGINS). A host company's origins are decided below, per
+    // company: there is no global list for them (ADR 0011, point 8).
     const origin = request.headers.origin;
-    if (origin !== undefined && config.corsOrigins.includes(origin)) {
+    const allowOrigin = (value: string): void => {
       void reply
-        .header("Access-Control-Allow-Origin", origin)
+        .header("Access-Control-Allow-Origin", value)
         .header("Vary", "Origin")
         .header("Access-Control-Expose-Headers", "X-Request-Id");
-    }
+    };
+    const platformOrigin = origin !== undefined && config.corsOrigins.includes(origin);
+    if (origin !== undefined && platformOrigin) allowOrigin(origin);
+    // A preflight carries no credential, so the company is not known: any approved company that
+    // lists the origin gets the preflight answered. The real request is checked per company.
+    const listed = async (): Promise<boolean> =>
+      origin !== undefined &&
+      deps.console !== undefined &&
+      (await deps.console.store.isEmbedOriginListed(origin));
     if (request.method === "OPTIONS") {
+      if (origin !== undefined && !platformOrigin && (await listed())) allowOrigin(origin);
       return reply
         .header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
         .header("Access-Control-Allow-Headers", ALLOWED_HEADERS)
@@ -256,6 +268,8 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
     const token = header.startsWith("Bearer ") ? header.slice(7) : "";
     const who = await authenticate(token);
     if (who === undefined) {
+      // The page must be able to read the 401 of an expired token (it asks the host for a new one).
+      if (origin !== undefined && !platformOrigin && (await listed())) allowOrigin(origin);
       return reply
         .code(401)
         .send(
@@ -268,6 +282,14 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
     request.endUserId = who.endUserId;
 
     if (who.audience === "end_user") {
+      if (
+        origin !== undefined &&
+        !platformOrigin &&
+        deps.console !== undefined &&
+        (await originAllowedFor(deps.console, who.companyId, origin))
+      ) {
+        allowOrigin(origin);
+      }
       const path = request.url.split("?")[0] ?? "";
       if (
         !END_USER_ROUTES.some(([method, route]) => method === request.method && route.test(path))

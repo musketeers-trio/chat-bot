@@ -3,6 +3,7 @@ import type {
   ByokSummary,
   CompanyRecord,
   ConsoleStore,
+  EmbedConfigRecord,
   EndUserTokenRecord,
   Limits,
   LogRecord,
@@ -111,6 +112,14 @@ interface EndUserTokenRow {
   created_ms: string;
   expires_ms: string;
   revoked_ms: string | null;
+}
+
+interface EmbedConfigRow {
+  company_id: string;
+  theme: EmbedConfigRecord["theme"];
+  greeting: string;
+  allowed_origins: string[];
+  updated_ms: string;
 }
 
 const END_USER_TOKEN_COLUMNS = `id, company_id, external_id, kind, attributes, token_hash,
@@ -331,6 +340,46 @@ export class PostgresConsoleStore implements ConsoleStore {
        WHERE company_id = $1 AND external_id = $2 AND revoked_at IS NULL`,
       [companyId, externalId, at],
     );
+  }
+
+  async getEmbedConfig(companyId: string): Promise<EmbedConfigRecord | undefined> {
+    const { rows } = await this.pool.query<EmbedConfigRow>(
+      `SELECT company_id, theme, greeting, allowed_origins, ${MS("updated_at")} AS updated_ms
+       FROM embed_configs WHERE company_id = $1`,
+      [companyId],
+    );
+    const r = rows[0];
+    return r === undefined
+      ? undefined
+      : {
+          companyId: r.company_id,
+          theme: r.theme,
+          greeting: r.greeting,
+          allowedOrigins: r.allowed_origins,
+          updatedAt: Number(r.updated_ms),
+        };
+  }
+
+  async saveEmbedConfig(c: EmbedConfigRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO embed_configs (company_id, theme, greeting, allowed_origins, updated_at)
+       VALUES ($1, $2, $3, $4, ${TS("$5")})
+       ON CONFLICT (company_id) DO UPDATE SET theme = EXCLUDED.theme, greeting = EXCLUDED.greeting,
+         allowed_origins = EXCLUDED.allowed_origins, updated_at = EXCLUDED.updated_at`,
+      [c.companyId, c.theme, c.greeting, JSON.stringify(c.allowedOrigins), c.updatedAt],
+    );
+  }
+
+  async isEmbedOriginListed(origin: string): Promise<boolean> {
+    // `@>` on jsonb compares whole string elements, so no pattern or case rule can sneak in.
+    const { rows } = await this.pool.query<{ listed: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1 FROM embed_configs e JOIN companies c ON c.id = e.company_id
+         WHERE c.status = 'approved' AND e.allowed_origins @> to_jsonb($1::text)
+       ) AS listed`,
+      [origin],
+    );
+    return rows[0]?.listed === true;
   }
 
   async appendLog(entry: LogRecord): Promise<void> {

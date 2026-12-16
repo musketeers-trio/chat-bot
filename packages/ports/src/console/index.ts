@@ -106,6 +106,22 @@ export interface EndUserTokenMinter {
   hash(secret: string): string;
 }
 
+export type EmbedTheme = "light" | "dark" | "auto";
+
+/**
+ * How a company's embedded chat looks and where it may be shown (ADR 0011, points 8 and 10).
+ * Platform-level like `api_keys`: keyed by company, no tenant column.
+ */
+export interface EmbedConfigRecord {
+  readonly companyId: string;
+  readonly theme: EmbedTheme;
+  /** First line the chat shows. Empty for none. */
+  readonly greeting: string;
+  /** Normalized `scheme://host[:port]` origins that may frame the chat and call the person's routes. */
+  readonly allowedOrigins: readonly string[];
+  readonly updatedAt: number;
+}
+
 export interface LogRecord {
   readonly id: string;
   readonly at: number;
@@ -144,6 +160,15 @@ export interface ConsoleStore {
   findEndUserTokenByHash(tokenHash: string): Promise<EndUserTokenRecord | undefined>;
   /** Revokes every token of that person in that company. Other people and companies are untouched. */
   revokeEndUserTokens(companyId: string, externalId: string, at: number): Promise<void>;
+
+  getEmbedConfig(companyId: string): Promise<EmbedConfigRecord | undefined>;
+  /** Replaces the company's configuration as a whole. */
+  saveEmbedConfig(config: EmbedConfigRecord): Promise<void>;
+  /**
+   * Whether an APPROVED company lists exactly this origin (no case folding, no wildcard). Used where
+   * the company is not known yet (a CORS preflight, a rejected token).
+   */
+  isEmbedOriginListed(origin: string): Promise<boolean>;
 
   /** Append-only. */
   appendLog(entry: LogRecord): Promise<void>;

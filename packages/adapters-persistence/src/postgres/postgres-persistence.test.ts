@@ -107,6 +107,7 @@ describe("migrations", () => {
       "activity_log",
       "api_keys",
       "companies",
+      "embed_configs",
       "end_user_tokens",
       "llm_models",
       "llm_providers",

@@ -45,6 +45,11 @@ export interface ConsoleDeps {
   readonly probe?: ProviderProbe;
   /** The skills registry and its helpers. Without it the skills routes are unavailable. */
   readonly skills?: SkillDeps;
+  /**
+   * DEVELOPMENT ONLY. Accept `http://localhost` and `http://127.0.0.1` as an allowed embed origin,
+   * to try the widget on this machine. Same switch as `skills.allowLocalUrls`.
+   */
+  readonly allowLocalOrigins?: boolean;
   /** The activity log to read. Without it the activity route is unavailable. */
   readonly activityLog?: ClientEventLog;
   /** Reads the text of a message the activity log points at. Without it no text is shown. */
