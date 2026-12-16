@@ -14,9 +14,11 @@ import type {
   LogRecord,
   ProviderName,
   Rules,
+  SkillSource,
 } from "@chatbot/ports";
 
 import { invalid, notFound, ownCompany, reachableCompany, requireSuper } from "./guards";
+import { relinkKeyServers } from "./mcp-servers";
 import { isKnownProvider, providerCatalog } from "./providers";
 import type { Actor, ConsoleDeps, Outcome } from "./types";
 
@@ -257,6 +259,41 @@ export async function saveRules(
 }
 
 /**
+ * Chooses how the company gives the assistant its tools: skills made by hand (`api`) or the tools
+ * of its MCP servers (`mcp`). Switching is refused while tools of the other way are still there,
+ * so the company never ends up with both.
+ */
+export async function setSkillSource(
+  deps: ConsoleDeps,
+  actor: Actor,
+  choice: unknown,
+): Outcome<CompanyRecord> {
+  const company = await ownApproved(deps, actor);
+  if (!company.ok) return company;
+  if (choice !== "api" && choice !== "mcp") {
+    return err(invalid("Choose api or mcp", "skill_source"));
+  }
+  const source: SkillSource = choice;
+  if ((company.value.skillSource ?? "api") === source) return ok(company.value);
+  const id = company.value.id;
+  if (source === "mcp") {
+    const handMade = (await deps.skills?.registry.list(id))?.filter((s) => s.kind !== "mcp") ?? [];
+    if (handMade.length > 0) {
+      return err(invalid("Delete your API skills before switching to MCP", "skill_source"));
+    }
+  } else if (((await deps.skills?.mcpServers?.list(id)) ?? []).length > 0) {
+    return err(invalid("Remove your MCP servers before switching to the API", "skill_source"));
+  }
+  const next: CompanyRecord = { ...company.value, skillSource: source };
+  await deps.store.saveCompany(next);
+  await note(
+    deps,
+    `${company.value.name} ahora da sus herramientas por ${source === "mcp" ? "MCP" : "API"}`,
+  );
+  return ok(next);
+}
+
+/**
  * Records which provider the company uses and keeps its key, encrypted (AES-256-GCM, bound to the
  * company), in the database. Only the last four characters and the provider are ever shown back.
  * Without a configured secrets key the request is refused: the key is never stored in the clear.
@@ -340,8 +377,14 @@ export async function createKey(
     keyHash: minted.keyHash,
     createdAt: deps.clock.now(),
     createdBy: actor.role,
+    apiEnabled: true,
+    mcpEnabled: false,
   };
   await deps.store.saveKey(key);
+  // A sealed copy, so the same key can later be sent to the company's MCP servers.
+  if (deps.secrets !== undefined) {
+    await deps.store.saveKeySecret(key.id, deps.secrets.seal(minted.secret, key.id));
+  }
   const who = actor.role === "super" ? "Emitiste" : `${company.value.name} creó`;
   await note(deps, `${who} la key "${label}" para ${company.value.name}`);
   return ok({ key, secret: minted.secret });
@@ -359,8 +402,75 @@ export async function revokeKey(
   if (key.revokedAt !== undefined) return ok(key);
   const next: ApiKeyRecord = { ...key, revokedAt: deps.clock.now() };
   await deps.store.saveKey(next);
+  await deps.store.saveKeySecret(key.id, null);
+  await relinkKeyServers(deps, company.value, key.id);
   const who = actor.role === "super" ? "Revocaste" : `${company.value.name} revocó`;
   await note(deps, `${who} la key "${key.label}" de ${company.value.name}`);
+  return ok(next);
+}
+
+/** The ids of the keys whose sealed copy is kept, so they can be switched on for MCP at once. */
+export async function keysReadyForMcp(
+  deps: ConsoleDeps,
+  keys: readonly ApiKeyRecord[],
+): Promise<ReadonlySet<string>> {
+  const ready = new Set<string>();
+  for (const key of keys) {
+    if (key.revokedAt === undefined && (await deps.store.getKeySecret(key.id)) !== undefined) {
+      ready.add(key.id);
+    }
+  }
+  return ready;
+}
+
+export interface KeyChanges {
+  /** The company's systems may call the API with it. */
+  readonly apiEnabled?: boolean;
+  /** The platform may send it as the token to the company's MCP servers linked to it. */
+  readonly mcpEnabled?: boolean;
+  /**
+   * The key itself, pasted once for a key made before copies were kept, so it can be used for
+   * MCP. It must be this exact key.
+   */
+  readonly secret?: string;
+}
+
+/** Switches a key on or off for the API and for MCP. A revoked key cannot change. */
+export async function updateKey(
+  deps: ConsoleDeps,
+  actor: Actor,
+  keyId: string,
+  changes: KeyChanges,
+): Outcome<ApiKeyRecord> {
+  const key = await deps.store.getKey(keyId);
+  if (key === undefined) return err(notFound("Key"));
+  const company = await reachableCompany(deps.store, actor, key.companyId);
+  if (!company.ok) return err(notFound("Key"));
+  if (key.revokedAt !== undefined) return err(invalid("The key is revoked", "key"));
+  if (changes.secret !== undefined) {
+    if (deps.secrets === undefined) {
+      return err(domainError("INTERNAL_ERROR", "Secret storage is not configured", "platform"));
+    }
+    if (deps.minter.hash(changes.secret.trim()) !== key.keyHash) {
+      return err(invalid("That is not this key", "secret"));
+    }
+    await deps.store.saveKeySecret(key.id, deps.secrets.seal(changes.secret.trim(), key.id));
+  }
+  if (changes.mcpEnabled === true && (await deps.store.getKeySecret(key.id)) === undefined) {
+    return err(invalid("Paste this key once so it can be sent to your MCP servers", "secret"));
+  }
+  const next: ApiKeyRecord = {
+    ...key,
+    apiEnabled: changes.apiEnabled ?? key.apiEnabled ?? true,
+    mcpEnabled: changes.mcpEnabled ?? key.mcpEnabled ?? false,
+  };
+  await deps.store.saveKey(next);
+  await relinkKeyServers(deps, company.value, key.id);
+  const onOff = (v: boolean) => (v ? "encendida" : "apagada");
+  await note(
+    deps,
+    `${company.value.name} dejó la key "${key.label}" con API ${onOff(next.apiEnabled ?? true)} y MCP ${onOff(next.mcpEnabled ?? false)}`,
+  );
   return ok(next);
 }
 

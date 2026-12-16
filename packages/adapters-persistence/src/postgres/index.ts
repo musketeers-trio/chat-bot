@@ -6,3 +6,4 @@ export * from "./sql";
 export * from "./postgres-console-store";
 export * from "./postgres-skill-registry";
 export * from "./postgres-provider-catalog";
+export * from "./postgres-mcp-server-registry";

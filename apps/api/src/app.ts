@@ -17,6 +17,7 @@ import {
   listRunApprovals,
   mintEndUserToken,
   originAllowedFor,
+  refreshStaleMcpServers,
   startConversation,
   type ActivityRecorder,
   type ConsoleDeps,
@@ -90,6 +91,8 @@ const END_USER_TOKEN_PREFIX = "eu_";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
 const MAX_TEXT = 8_000;
+/** How long the tools read from an MCP server are trusted before reading them again on their own. */
+const MCP_REFRESH_MS = 5 * 60_000;
 const MAX_END_USER_ID = 128;
 
 const bad = (field: string, message: string): ApiError =>
@@ -223,6 +226,8 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
     if (!token.startsWith("mk_live_")) return undefined;
     const key = await deps.console.store.findKeyByHash(deps.console.minter.hash(token));
     if (key === undefined || key.revokedAt !== undefined) return undefined;
+    // The company switched this key off for API calls (it may still serve as its MCP token).
+    if (key.apiEnabled === false) return undefined;
     const company = await deps.console.store.getCompany(key.companyId);
     if (company?.status !== "approved") return undefined;
     return {
@@ -537,6 +542,33 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
     );
   });
 
+  /*
+   * When someone talks to the assistant, the company's MCP servers not read for a while are read
+   * again in the background: new tools are registered switched off (for the company to review)
+   * and changed ones are switched off. At most one attempt per company every few minutes, so a
+   * server that is down is not hammered. Never delays or fails the message.
+   */
+  const lastMcpRefresh = new Map<string, number>();
+  const refreshMcpSoon = async (request: FastifyRequest): Promise<void> => {
+    const consoleDeps = deps.console;
+    if (consoleDeps === undefined) return;
+    // The company: the one of its own API key, or the one of the console user who is chatting.
+    let companyId = request.companyId;
+    const sent = request.headers["x-user-id"];
+    if (companyId === "" && typeof sent === "string" && UUID.test(sent)) {
+      companyId = (await consoleDeps.store.findUserById(sent))?.companyId ?? "";
+    }
+    if (companyId === "") return;
+    const now = deps.clock.now();
+    if (now - (lastMcpRefresh.get(companyId) ?? -Infinity) < MCP_REFRESH_MS) return;
+    lastMcpRefresh.set(companyId, now);
+    void refreshStaleMcpServers(consoleDeps, companyId, MCP_REFRESH_MS).catch((error: unknown) => {
+      deps.logger.warn("mcp.auto_refresh.failed", {
+        error: error instanceof Error ? error.name : "unknown",
+      });
+    });
+  };
+
   app.post(`${PREFIX}/conversations/:id/messages`, async (request, reply) => {
     const id = idParam(request, "Conversation");
     await ownedConversation(request, id);
@@ -561,6 +593,7 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
         ...(endUser === undefined ? {} : { endUserToken: endUser }),
       }),
     );
+    await refreshMcpSoon(request);
     void reply.code(202);
     return envelope(request, {
       run: {

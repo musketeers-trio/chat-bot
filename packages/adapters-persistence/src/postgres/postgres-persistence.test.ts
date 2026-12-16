@@ -110,6 +110,7 @@ describe("migrations", () => {
       "embed_configs",
       "end_user_tokens",
       "llm_models",
+      "mcp_servers",
       "llm_providers",
       "skills",
       "user_settings",

@@ -96,6 +96,9 @@ export function createStandalone(deps: StandaloneDeps): StandaloneRuntime {
             secrets: deps.console.secrets,
             invoker: deps.console.skills.invoker,
             clock: deps.clock,
+            ...(deps.console.skills.mcpServers === undefined
+              ? {}
+              : { mcpServers: deps.console.skills.mcpServers }),
           }),
           resolveTools: createRunTools({ companyOf, registry: deps.console.skills.registry }),
         };

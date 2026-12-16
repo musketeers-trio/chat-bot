@@ -491,7 +491,10 @@ async function runTools(ctx: Ctx, step: Step): Promise<RunOutcome | undefined> {
       const gate = await approvalGate(ctx, step.index, call);
       if (gate.kind === "waiting") return gate.outcome;
       if (gate.kind === "rejected") {
-        outcome = toolError("skill.error.rejected", `The person did not confirm ${call.skill}`);
+        outcome = toolError(
+          "skill.error.rejected",
+          `The person declined ${call.skill}, so it was not done. That is their choice: acknowledge it in a few words. Do not offer it again unless they ask for it.`,
+        );
       } else {
         approved = true;
       }

@@ -8,6 +8,7 @@ import type {
   Limits,
   LogRecord,
   Rules,
+  SkillSource,
   UserRecord,
 } from "@chatbot/ports";
 
@@ -31,10 +32,11 @@ interface CompanyRow {
   limits: Limits;
   rules: Rules;
   byok: ByokSummary | null;
+  skill_source: SkillSource;
 }
 
 const COMPANY_COLUMNS = `id, name, domain, admin_email, status, ${MS("created_at")} AS created_ms,
-  ${MS("decided_at")} AS decided_ms, reason, notice, cap, limits, rules, byok`;
+  ${MS("decided_at")} AS decided_ms, reason, notice, cap, limits, rules, byok, skill_source`;
 
 const toCompany = (r: CompanyRow): CompanyRecord => ({
   id: r.id,
@@ -50,6 +52,8 @@ const toCompany = (r: CompanyRow): CompanyRecord => ({
   limits: r.limits,
   rules: r.rules,
   byok: r.byok,
+  // `api` is the default and is left out, like every other default.
+  ...(r.skill_source === "mcp" ? { skillSource: r.skill_source } : {}),
 });
 
 interface UserRow {
@@ -85,9 +89,11 @@ interface KeyRow {
   created_by: ApiKeyRecord["createdBy"];
   created_ms: string;
   revoked_ms: string | null;
+  api_enabled: boolean;
+  mcp_enabled: boolean;
 }
 
-const KEY_COLUMNS = `id, company_id, label, prefix, last4, key_hash, created_by,
+const KEY_COLUMNS = `id, company_id, label, prefix, last4, key_hash, created_by, api_enabled, mcp_enabled,
   ${MS("created_at")} AS created_ms, ${MS("revoked_at")} AS revoked_ms`;
 
 const toKey = (r: KeyRow): ApiKeyRecord => ({
@@ -100,6 +106,9 @@ const toKey = (r: KeyRow): ApiKeyRecord => ({
   createdBy: r.created_by,
   createdAt: Number(r.created_ms),
   ...(r.revoked_ms === null ? {} : { revokedAt: Number(r.revoked_ms) }),
+  // Only what differs from the defaults (API on, MCP off), so a saved key reads back as written.
+  ...(r.api_enabled ? {} : { apiEnabled: false }),
+  ...(r.mcp_enabled ? { mcpEnabled: true } : {}),
 });
 
 interface EndUserTokenRow {
@@ -233,13 +242,13 @@ export class PostgresConsoleStore implements ConsoleStore {
 
   private async upsertCompany(sql: SqlClient, c: CompanyRecord): Promise<void> {
     await sql.query(
-      `INSERT INTO companies (id, name, domain, admin_email, status, created_at, decided_at, reason, notice, cap, limits, rules, byok)
-       VALUES ($1, $2, $3, $4, $5, ${TS("$6")}, ${TS("$7")}, $8, $9, $10, $11, $12, $13)
+      `INSERT INTO companies (id, name, domain, admin_email, status, created_at, decided_at, reason, notice, cap, limits, rules, byok, skill_source)
+       VALUES ($1, $2, $3, $4, $5, ${TS("$6")}, ${TS("$7")}, $8, $9, $10, $11, $12, $13, $14)
        ON CONFLICT (id) DO UPDATE SET
          name = EXCLUDED.name, domain = EXCLUDED.domain, admin_email = EXCLUDED.admin_email,
          status = EXCLUDED.status, decided_at = EXCLUDED.decided_at, reason = EXCLUDED.reason,
          notice = EXCLUDED.notice, cap = EXCLUDED.cap, limits = EXCLUDED.limits,
-         rules = EXCLUDED.rules, byok = EXCLUDED.byok`,
+         rules = EXCLUDED.rules, byok = EXCLUDED.byok, skill_source = EXCLUDED.skill_source`,
       [
         c.id,
         c.name,
@@ -254,6 +263,7 @@ export class PostgresConsoleStore implements ConsoleStore {
         JSON.stringify(c.limits),
         JSON.stringify(c.rules),
         c.byok === null ? null : JSON.stringify(c.byok),
+        c.skillSource ?? "api",
       ],
     );
   }
@@ -281,9 +291,11 @@ export class PostgresConsoleStore implements ConsoleStore {
 
   async saveKey(k: ApiKeyRecord): Promise<void> {
     await this.pool.query(
-      `INSERT INTO api_keys (id, company_id, label, prefix, last4, key_hash, created_by, created_at, revoked_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, ${TS("$8")}, ${TS("$9")})
-       ON CONFLICT (id) DO UPDATE SET label = EXCLUDED.label, revoked_at = EXCLUDED.revoked_at`,
+      `INSERT INTO api_keys (id, company_id, label, prefix, last4, key_hash, created_by, created_at, revoked_at,
+                             api_enabled, mcp_enabled)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, ${TS("$8")}, ${TS("$9")}, $10, $11)
+       ON CONFLICT (id) DO UPDATE SET label = EXCLUDED.label, revoked_at = EXCLUDED.revoked_at,
+         api_enabled = EXCLUDED.api_enabled, mcp_enabled = EXCLUDED.mcp_enabled`,
       [
         k.id,
         k.companyId,
@@ -294,6 +306,8 @@ export class PostgresConsoleStore implements ConsoleStore {
         k.createdBy,
         k.createdAt,
         k.revokedAt ?? null,
+        k.apiEnabled ?? true,
+        k.mcpEnabled ?? false,
       ],
     );
   }
@@ -304,6 +318,18 @@ export class PostgresConsoleStore implements ConsoleStore {
       [keyHash],
     );
     return rows[0] === undefined ? undefined : toKey(rows[0]);
+  }
+
+  async getKeySecret(keyId: string): Promise<string | undefined> {
+    const { rows } = await this.pool.query<{ sealed_secret: string | null }>(
+      `SELECT sealed_secret FROM api_keys WHERE id = $1`,
+      [keyId],
+    );
+    return rows[0]?.sealed_secret ?? undefined;
+  }
+
+  async saveKeySecret(keyId: string, sealed: string | null): Promise<void> {
+    await this.pool.query(`UPDATE api_keys SET sealed_secret = $2 WHERE id = $1`, [keyId, sealed]);
   }
 
   async saveEndUserToken(t: EndUserTokenRecord): Promise<void> {

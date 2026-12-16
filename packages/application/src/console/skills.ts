@@ -9,6 +9,7 @@ import {
   type JsonObject,
 } from "@chatbot/domain";
 import type {
+  SecretBox,
   SkillInvocationResult,
   SkillRecord,
   SkillAccess,
@@ -100,7 +101,7 @@ async function context(deps: ConsoleDeps, actor: Actor, opts: { approved: boolea
  * Syntax only: the real check (which addresses the name resolves to) runs on every call, because
  * DNS can change. This just refuses what can never be right, early and with a clear message.
  */
-function urlProblem(value: string, allowLocal: boolean): string | undefined {
+export function urlProblem(value: string, allowLocal: boolean): string | undefined {
   if (value.length === 0 || value.length > MAX_URL) return "The URL is empty or too long";
   if (/\s/.test(value)) return "The URL is not valid";
   const scheme = /^https:\/\//i.test(value)
@@ -176,6 +177,12 @@ function callProblem(call: {
   url: string;
   inputSchema: unknown;
 }) {
+  if (call.kind === "mcp") {
+    // Its call shape comes from the server; only the company's own choices are checked.
+    return ACCESS.includes(call.access)
+      ? undefined
+      : invalid("The access must be read or write", "access");
+  }
   if (!KINDS.includes(call.kind)) return invalid("The kind must be webhook or http", "kind");
   if (!METHODS.includes(call.method)) {
     return invalid("The method must be GET, POST, PUT, PATCH or DELETE", "method");
@@ -292,6 +299,14 @@ export async function createSkill(
 ): Outcome<RegisteredSkill> {
   const ctx = await context(deps, actor, { approved: true });
   if (!ctx.ok) return ctx;
+  if (ctx.value.company.skillSource === "mcp") {
+    return err(
+      invalid(
+        "This company gives its tools through MCP. Switch to the API to make skills by hand",
+        "skill_source",
+      ),
+    );
+  }
   const slug = input.slug.trim();
   if (!isValidSkillSlug(slug)) {
     return err(
@@ -312,6 +327,9 @@ export async function createSkill(
   );
   if (problem !== undefined) return err(problem);
   const kind = input.kind ?? "webhook";
+  if (kind === "mcp") {
+    return err(invalid("MCP tools are added by connecting their MCP server", "kind"));
+  }
   const method = input.method ?? "POST";
   const access = input.access ?? defaultAccess(method);
   const auth = input.auth ?? "none";
@@ -373,6 +391,19 @@ export async function updateSkill(
   const { registry } = ctx.value.skills;
   const current = await registry.get(ctx.value.company.id, skillId);
   if (current === undefined) return err(notFound("Skill"));
+  if (current.kind === "mcp") {
+    const fixed = (["description", "url", "inputSchema", "method", "auth"] as const).find(
+      (field) => changes[field] !== undefined,
+    );
+    if (fixed !== undefined) {
+      return err(
+        invalid(
+          "This comes from the MCP server: change it there and read the tools again",
+          fixed === "inputSchema" ? "input_schema" : fixed,
+        ),
+      );
+    }
+  }
   const problem = checkFields(
     {
       ...(changes.description === undefined ? {} : { description: changes.description }),
@@ -447,6 +478,9 @@ export async function rotateSkillSecret(
   const { registry, secretGenerator } = ctx.value.skills;
   const current = await registry.get(ctx.value.company.id, skillId);
   if (current === undefined) return err(notFound("Skill"));
+  if (current.kind === "mcp") {
+    return err(invalid("An MCP tool is not signed: it uses its server's token", "kind"));
+  }
   const secret = secretGenerator.generate();
   const next: SkillRecord = {
     ...current,
@@ -508,19 +542,14 @@ export async function testSkill(
       ),
     );
   }
-  let secret: string;
-  try {
-    secret = ctx.value.secrets.open(skill.sealedSecret, skill.id);
-  } catch {
-    return err(domainError("INTERNAL_ERROR", "The skill's secret could not be opened", "platform"));
-  }
+  const target = await callTarget(deps, ctx.value.secrets, skill);
+  if (!target.ok) return target;
   const result: SkillInvocationResult = await invoker.invoke({
-    url: skill.url,
+    ...target.value,
     kind: skill.kind,
     method: skill.method,
     timeoutMs: skill.timeoutMs,
     idempotent: false, // a test is never retried
-    secret,
     slug: skill.slug,
     version: skill.version,
     arguments: args as JsonObject,
@@ -534,5 +563,55 @@ export async function testSkill(
     status: result.status ?? null,
     durationMs: result.durationMs,
     message,
+  });
+}
+
+/**
+ * Where a console test call goes and with what credential: a signed skill uses its own secret; an
+ * MCP tool goes to its server's current URL with the server's token.
+ */
+async function callTarget(
+  deps: ConsoleDeps,
+  secrets: SecretBox,
+  skill: SkillRecord,
+): Outcome<{
+  url: string;
+  secret: string;
+  bearerToken?: string;
+  mcp?: { tool: string; protocolVersion?: string };
+}> {
+  const unopened = () =>
+    err(domainError("INTERNAL_ERROR", "The skill's secret could not be opened", "platform"));
+  if (skill.kind !== "mcp") {
+    try {
+      return ok({ url: skill.url, secret: secrets.open(skill.sealedSecret, skill.id) });
+    } catch {
+      return unopened();
+    }
+  }
+  const server =
+    skill.mcp === undefined
+      ? undefined
+      : await deps.skills?.mcpServers?.get(skill.companyId, skill.mcp.serverId);
+  if (server === undefined || skill.mcp === undefined) return err(notFound("MCP server"));
+  if (server.apiKeyId !== null && server.sealedToken === null) {
+    // Paused on purpose (its API key is revoked or off for MCP): never call it without the key.
+    return err(invalid("This server's API key is revoked or switched off for MCP", "api_key_id"));
+  }
+  let bearerToken: string | undefined;
+  try {
+    bearerToken =
+      server.sealedToken === null ? undefined : secrets.open(server.sealedToken, server.id);
+  } catch {
+    return unopened();
+  }
+  return ok({
+    url: server.url,
+    secret: "",
+    ...(bearerToken === undefined ? {} : { bearerToken }),
+    mcp: {
+      tool: skill.mcp.tool,
+      ...(server.protocolVersion === null ? {} : { protocolVersion: server.protocolVersion }),
+    },
   });
 }

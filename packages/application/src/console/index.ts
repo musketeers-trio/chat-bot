@@ -5,6 +5,7 @@ export * from "./embed-config";
 export * from "./end-user-tokens";
 export * from "./providers";
 export * from "./settings";
+export * from "./mcp-servers";
 export * from "./skills";
 export * from "./users";
 export type { Actor, ConsoleDeps } from "./types";

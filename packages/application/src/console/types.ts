@@ -6,6 +6,8 @@ import type {
   ConsoleStore,
   EndUserTokenMinter,
   IdGenerator,
+  McpServerRegistry,
+  McpToolLister,
   PasswordHasher,
   Persistence,
   ProviderCatalog,
@@ -27,6 +29,10 @@ export interface SkillDeps {
    * try one against a server on this machine. Must match the egress client's `allowLocal`.
    */
   readonly allowLocalUrls?: boolean;
+  /** The companies' MCP servers. Without it (or `mcpTools`) the MCP routes are unavailable. */
+  readonly mcpServers?: McpServerRegistry;
+  /** Reads a server's tools through the egress client. */
+  readonly mcpTools?: McpToolLister;
 }
 
 export interface ConsoleDeps {

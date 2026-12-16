@@ -32,6 +32,13 @@ import { describe, expect, it } from "vitest";
 // Postgres is PGlite (real PostgreSQL in WebAssembly), so no Docker is needed for it.
 const url = process.env["REDIS_URL"];
 
+/** Waits until the run's closing `done` event is published (it comes after the saved status). */
+const waitForDone = (events: RedisEventBus, runId: ReturnType<typeof asRunId>) =>
+  waitFor(async () => {
+    const all = await events.read({ tenantId: TENANT_A, runId });
+    return all.at(-1)?.type === "done";
+  }, 15_000);
+
 function pglitePool(db: PGlite): SqlPool {
   const wrap = (target: Pick<PGlite, "query" | "exec">): SqlClient => ({
     query: async (text, params) => ({
@@ -161,6 +168,8 @@ if (url === undefined) {
         const run = await w.persistence.withTenant(TENANT_A, (r) => r.runs.get(runId));
         return run?.status === "completed";
       }, 15_000);
+      // The status is saved before the closing events are published: wait for the last one too.
+      await waitForDone(w.events, runId);
 
       expect(skills.effects).toHaveLength(3);
       const events = await w.events.read({ tenantId: TENANT_A, runId });
@@ -202,6 +211,7 @@ if (url === undefined) {
         const run = await w.persistence.withTenant(TENANT_A, (r) => r.runs.get(runId));
         return run?.status === "completed";
       }, 20_000);
+      await waitForDone(w.events, runId);
 
       expect(skills.effects.map((c) => c.skill)).toEqual([
         "crm__lookup",
