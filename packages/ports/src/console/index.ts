@@ -87,6 +87,56 @@ export interface ApiKeyRecord {
   readonly mcpEnabled?: boolean;
 }
 
+/** What the company says about a person. Only the company's signed backend call sets it. */
+export type EndUserAttributes = Readonly<Record<string, string | number | boolean>>;
+
+/**
+ * A short-lived credential for one of a company's own users (ADR 0010, 0011). It stands for that
+ * person only. Not the company's own credential for its API (`end_user.token`).
+ */
+export interface EndUserTokenRecord {
+  readonly id: string;
+  readonly companyId: string;
+  /** The company's own id for the person. */
+  readonly externalId: string;
+  /** Reserved so a guest token can join later without a rewrite. Only `identified` exists. */
+  readonly kind: "identified";
+  readonly attributes: EndUserAttributes;
+  /** SHA-256 of the secret. The secret itself is shown once and never stored. */
+  readonly tokenHash: string;
+  readonly createdAt: number;
+  readonly expiresAt: number;
+  readonly revokedAt?: number;
+}
+
+export interface MintedEndUserToken {
+  /** Shown once to the company's backend. Never stored. */
+  readonly secret: string;
+  readonly tokenHash: string;
+}
+
+/** Randomness and hashing for end-user tokens (the application layer may not use either). */
+export interface EndUserTokenMinter {
+  mint(): MintedEndUserToken;
+  hash(secret: string): string;
+}
+
+export type EmbedTheme = "light" | "dark" | "auto";
+
+/**
+ * How a company's embedded chat looks and where it may be shown (ADR 0011, points 8 and 10).
+ * Platform-level like `api_keys`: keyed by company, no tenant column.
+ */
+export interface EmbedConfigRecord {
+  readonly companyId: string;
+  readonly theme: EmbedTheme;
+  /** First line the chat shows. Empty for none. */
+  readonly greeting: string;
+  /** Normalized `scheme://host[:port]` origins that may frame the chat and call the person's routes. */
+  readonly allowedOrigins: readonly string[];
+  readonly updatedAt: number;
+}
+
 export interface LogRecord {
   readonly id: string;
   readonly at: number;
@@ -126,6 +176,21 @@ export interface ConsoleStore {
   getKeySecret(keyId: string): Promise<string | undefined>;
   /** Pass `null` to remove it. */
   saveKeySecret(keyId: string, sealed: string | null): Promise<void>;
+
+  saveEndUserToken(token: EndUserTokenRecord): Promise<void>;
+  /** Lookup by the hash of a presented secret. Expired and revoked tokens are returned too. */
+  findEndUserTokenByHash(tokenHash: string): Promise<EndUserTokenRecord | undefined>;
+  /** Revokes every token of that person in that company. Other people and companies are untouched. */
+  revokeEndUserTokens(companyId: string, externalId: string, at: number): Promise<void>;
+
+  getEmbedConfig(companyId: string): Promise<EmbedConfigRecord | undefined>;
+  /** Replaces the company's configuration as a whole. */
+  saveEmbedConfig(config: EmbedConfigRecord): Promise<void>;
+  /**
+   * Whether an APPROVED company lists exactly this origin (no case folding, no wildcard). Used where
+   * the company is not known yet (a CORS preflight, a rejected token).
+   */
+  isEmbedOriginListed(origin: string): Promise<boolean>;
 
   /** Append-only. */
   appendLog(entry: LogRecord): Promise<void>;

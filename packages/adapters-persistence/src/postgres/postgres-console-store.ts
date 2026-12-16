@@ -3,6 +3,8 @@ import type {
   ByokSummary,
   CompanyRecord,
   ConsoleStore,
+  EmbedConfigRecord,
+  EndUserTokenRecord,
   Limits,
   LogRecord,
   Rules,
@@ -107,6 +109,42 @@ const toKey = (r: KeyRow): ApiKeyRecord => ({
   // Only what differs from the defaults (API on, MCP off), so a saved key reads back as written.
   ...(r.api_enabled ? {} : { apiEnabled: false }),
   ...(r.mcp_enabled ? { mcpEnabled: true } : {}),
+});
+
+interface EndUserTokenRow {
+  id: string;
+  company_id: string;
+  external_id: string;
+  kind: EndUserTokenRecord["kind"];
+  attributes: EndUserTokenRecord["attributes"];
+  token_hash: string;
+  created_ms: string;
+  expires_ms: string;
+  revoked_ms: string | null;
+}
+
+interface EmbedConfigRow {
+  company_id: string;
+  theme: EmbedConfigRecord["theme"];
+  greeting: string;
+  allowed_origins: string[];
+  updated_ms: string;
+}
+
+const END_USER_TOKEN_COLUMNS = `id, company_id, external_id, kind, attributes, token_hash,
+  ${MS("created_at")} AS created_ms, ${MS("expires_at")} AS expires_ms,
+  ${MS("revoked_at")} AS revoked_ms`;
+
+const toEndUserToken = (r: EndUserTokenRow): EndUserTokenRecord => ({
+  id: r.id,
+  companyId: r.company_id,
+  externalId: r.external_id,
+  kind: r.kind,
+  attributes: r.attributes,
+  tokenHash: r.token_hash,
+  createdAt: Number(r.created_ms),
+  expiresAt: Number(r.expires_ms),
+  ...(r.revoked_ms === null ? {} : { revokedAt: Number(r.revoked_ms) }),
 });
 
 const isUniqueViolation = (error: unknown): boolean =>
@@ -292,6 +330,82 @@ export class PostgresConsoleStore implements ConsoleStore {
 
   async saveKeySecret(keyId: string, sealed: string | null): Promise<void> {
     await this.pool.query(`UPDATE api_keys SET sealed_secret = $2 WHERE id = $1`, [keyId, sealed]);
+  }
+
+  async saveEndUserToken(t: EndUserTokenRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO end_user_tokens
+         (id, company_id, external_id, kind, attributes, token_hash, created_at, expires_at, revoked_at)
+       VALUES ($1, $2, $3, $4, $5, $6, ${TS("$7")}, ${TS("$8")}, ${TS("$9")})
+       ON CONFLICT (id) DO UPDATE SET revoked_at = EXCLUDED.revoked_at`,
+      [
+        t.id,
+        t.companyId,
+        t.externalId,
+        t.kind,
+        JSON.stringify(t.attributes),
+        t.tokenHash,
+        t.createdAt,
+        t.expiresAt,
+        t.revokedAt ?? null,
+      ],
+    );
+  }
+
+  async findEndUserTokenByHash(tokenHash: string): Promise<EndUserTokenRecord | undefined> {
+    const { rows } = await this.pool.query<EndUserTokenRow>(
+      `SELECT ${END_USER_TOKEN_COLUMNS} FROM end_user_tokens WHERE token_hash = $1`,
+      [tokenHash],
+    );
+    return rows[0] === undefined ? undefined : toEndUserToken(rows[0]);
+  }
+
+  async revokeEndUserTokens(companyId: string, externalId: string, at: number): Promise<void> {
+    await this.pool.query(
+      `UPDATE end_user_tokens SET revoked_at = ${TS("$3")}
+       WHERE company_id = $1 AND external_id = $2 AND revoked_at IS NULL`,
+      [companyId, externalId, at],
+    );
+  }
+
+  async getEmbedConfig(companyId: string): Promise<EmbedConfigRecord | undefined> {
+    const { rows } = await this.pool.query<EmbedConfigRow>(
+      `SELECT company_id, theme, greeting, allowed_origins, ${MS("updated_at")} AS updated_ms
+       FROM embed_configs WHERE company_id = $1`,
+      [companyId],
+    );
+    const r = rows[0];
+    return r === undefined
+      ? undefined
+      : {
+          companyId: r.company_id,
+          theme: r.theme,
+          greeting: r.greeting,
+          allowedOrigins: r.allowed_origins,
+          updatedAt: Number(r.updated_ms),
+        };
+  }
+
+  async saveEmbedConfig(c: EmbedConfigRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO embed_configs (company_id, theme, greeting, allowed_origins, updated_at)
+       VALUES ($1, $2, $3, $4, ${TS("$5")})
+       ON CONFLICT (company_id) DO UPDATE SET theme = EXCLUDED.theme, greeting = EXCLUDED.greeting,
+         allowed_origins = EXCLUDED.allowed_origins, updated_at = EXCLUDED.updated_at`,
+      [c.companyId, c.theme, c.greeting, JSON.stringify(c.allowedOrigins), c.updatedAt],
+    );
+  }
+
+  async isEmbedOriginListed(origin: string): Promise<boolean> {
+    // `@>` on jsonb compares whole string elements, so no pattern or case rule can sneak in.
+    const { rows } = await this.pool.query<{ listed: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1 FROM embed_configs e JOIN companies c ON c.id = e.company_id
+         WHERE c.status = 'approved' AND e.allowed_origins @> to_jsonb($1::text)
+       ) AS listed`,
+      [origin],
+    );
+    return rows[0]?.listed === true;
   }
 
   async appendLog(entry: LogRecord): Promise<void> {

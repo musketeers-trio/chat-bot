@@ -448,7 +448,7 @@ For development only. The API must allow local addresses:
 
 4. Approve `sos__service_status` and ask the chat "¿Dónde va mi grúa? El servicio es SOS-123".
 
-The database needs migration `0013_mcp_servers.sql` (`pnpm db:migrate`), and `SECRETS_KEK` must be set (it encrypts the token).
+The database needs migrations `0017_mcp_servers.sql` to `0019_skill_source.sql` (`pnpm db:migrate`), and `SECRETS_KEK` must be set (it encrypts the token).
 
 ## 8. Troubleshooting
 

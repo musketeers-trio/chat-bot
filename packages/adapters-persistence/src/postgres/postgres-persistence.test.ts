@@ -7,6 +7,15 @@ import {
   providerCatalogContract,
   skillRegistryContract,
 } from "@chatbot/ports/testing";
+import { asConversationId } from "@chatbot/domain";
+import {
+  CONV_1,
+  RUN_1,
+  TENANT_A,
+  sampleConversation,
+  sampleRun,
+  uuidFor,
+} from "@chatbot/ports/testing";
 import { describe, expect, it } from "vitest";
 
 import { runMigrations } from "./migrate";
@@ -112,6 +121,8 @@ describe("migrations", () => {
       "activity_log",
       "api_keys",
       "companies",
+      "embed_configs",
+      "end_user_tokens",
       "llm_models",
       "mcp_servers",
       "llm_providers",
@@ -121,6 +132,7 @@ describe("migrations", () => {
     ];
     expect(tables.rows.map((t) => t.table_name).sort()).toEqual(
       [
+        "agent_kv",
         "approvals",
         "client_events",
         "conversations",
@@ -135,7 +147,7 @@ describe("migrations", () => {
       `select table_name, is_nullable from information_schema.columns
        where table_schema = 'public' and column_name = 'tenant_id'`,
     );
-    expect(columns.rows).toHaveLength(7);
+    expect(columns.rows).toHaveLength(8);
     expect(columns.rows.every((c) => c.is_nullable === "NO")).toBe(true);
     await db.close();
   });
@@ -148,6 +160,68 @@ describe("migrations", () => {
       `select 1 from information_schema.tables where table_name = 'items'`,
     );
     expect(tables.rows).toHaveLength(1);
+    await db.close();
+  });
+});
+
+describe("erasing a conversation also erases the agent's session of it", () => {
+  const OTHER = asConversationId(uuidFor("conv-2"));
+  const session = (id: string) => `session/${id}/scopes/agent/child/snapshots/snapshot_latest.json`;
+
+  it("takes its session and the intents of its runs, not the user's memory or another conversation", async () => {
+    const db = new PGlite();
+    const pool = pglitePool(db);
+    await runMigrations(pool);
+    const persistence = new PostgresPersistence(pool);
+    await persistence.withTenant(TENANT_A, async (r) => {
+      await r.conversations.create(sampleConversation());
+      await r.conversations.create(sampleConversation({ id: OTHER }));
+      await r.runs.create(sampleRun());
+    });
+    for (const key of [
+      session(CONV_1),
+      session(OTHER),
+      `intents/${RUN_1}/call-1`,
+      "memory/user_memory/likes.md",
+    ]) {
+      await db.query(
+        "INSERT INTO agent_kv (tenant_id, owner, key, data) VALUES ($1, 'user:u1', $2, '\\x01')",
+        [TENANT_A, key],
+      );
+    }
+
+    await persistence.withTenant(TENANT_A, (r) => r.conversations.delete(CONV_1));
+
+    const left = (await db.query<{ key: string }>("SELECT key FROM agent_kv ORDER BY key")).rows;
+    expect(left.map((row) => row.key)).toEqual(
+      ["memory/user_memory/likes.md", session(OTHER)].sort(),
+    );
+    await db.close();
+  });
+
+  it("lets only the erasure path delete rows that belong to someone else, under row-level security", async () => {
+    const db = new PGlite();
+    await runMigrations(pglitePool(db));
+    await db.exec("CREATE ROLE chatbot_app NOLOGIN; GRANT ALL ON agent_kv TO chatbot_app");
+    await db.query(
+      "INSERT INTO agent_kv (tenant_id, owner, key, data) VALUES ($1, 'user:u1', 'k', '\\x01')",
+      [TENANT_A],
+    );
+    const deleteAs = (erase: boolean) =>
+      db.transaction(async (tx) => {
+        await tx.query("SET LOCAL ROLE chatbot_app");
+        await tx.query(
+          "SELECT set_config('app.tenant_id', $1, true), set_config('app.actor', 'platform', true)",
+          [TENANT_A],
+        );
+        if (erase) await tx.query("SELECT set_config('app.erase', 'on', true)");
+        return (
+          await tx.query("DELETE FROM agent_kv WHERE tenant_id = $1 RETURNING key", [TENANT_A])
+        ).rows.length;
+      });
+
+    expect(await deleteAs(false)).toBe(0);
+    expect(await deleteAs(true)).toBe(1);
     await db.close();
   });
 });

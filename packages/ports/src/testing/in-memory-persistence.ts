@@ -88,22 +88,24 @@ export class InMemoryPersistence implements Persistence {
   }
 
   private repositories(tenantId: TenantId, data: TenantData): TenantRepositories {
+    /** The threads that match, most recently active first. */
+    const summaries = (match: (c: Conversation) => boolean) =>
+      [...data.conversations.values()]
+        .filter(match)
+        .map((conversation) => {
+          const last = logOf(data, conversation.id).at(-1);
+          return { conversation, updatedAt: last?.createdAt ?? conversation.createdAt };
+        })
+        .sort((a, b) => b.updatedAt - a.updatedAt);
     const conversations: ConversationRepository = {
       create: (conversation) => {
         data.conversations.set(conversation.id, conversation);
         return Promise.resolve();
       },
       get: (id) => Promise.resolve(data.conversations.get(id)),
-      listByUser: (userId) =>
-        Promise.resolve(
-          [...data.conversations.values()]
-            .filter((c) => c.userId === userId)
-            .map((conversation) => {
-              const last = logOf(data, conversation.id).at(-1);
-              return { conversation, updatedAt: last?.createdAt ?? conversation.createdAt };
-            })
-            .sort((a, b) => b.updatedAt - a.updatedAt),
-        ),
+      listByUser: (userId) => Promise.resolve(summaries((c) => c.userId === userId)),
+      listByEndUser: (endUserId) =>
+        Promise.resolve(summaries((c) => c.endUserId !== undefined && c.endUserId === endUserId)),
       delete: (id) => {
         for (const run of [...data.runs.values()]) {
           if (run.conversationId !== id) continue;

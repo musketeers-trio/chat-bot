@@ -2,6 +2,8 @@ import type {
   ApiKeyRecord,
   CompanyRecord,
   ConsoleStore,
+  EmbedConfigRecord,
+  EndUserTokenRecord,
   LogRecord,
   PasswordHasher,
   UserRecord,
@@ -12,9 +14,11 @@ export class InMemoryConsoleStore implements ConsoleStore {
   private readonly users = new Map<string, UserRecord>();
   private readonly companies = new Map<string, CompanyRecord>();
   private readonly keys = new Map<string, ApiKeyRecord>();
+  private readonly endUserTokens = new Map<string, EndUserTokenRecord>();
   private readonly log: LogRecord[] = [];
   private readonly settings = new Map<string, Record<string, unknown>>();
   private readonly byokSecrets = new Map<string, string>();
+  private readonly embedConfigs = new Map<string, EmbedConfigRecord>();
   private readonly keySecrets = new Map<string, string>();
 
   private emailTaken(email: string): boolean {
@@ -88,6 +92,41 @@ export class InMemoryConsoleStore implements ConsoleStore {
 
   findKeyByHash(keyHash: string): Promise<ApiKeyRecord | undefined> {
     return Promise.resolve([...this.keys.values()].find((k) => k.keyHash === keyHash));
+  }
+
+  saveEndUserToken(token: EndUserTokenRecord): Promise<void> {
+    this.endUserTokens.set(token.id, token);
+    return Promise.resolve();
+  }
+
+  findEndUserTokenByHash(tokenHash: string): Promise<EndUserTokenRecord | undefined> {
+    return Promise.resolve([...this.endUserTokens.values()].find((t) => t.tokenHash === tokenHash));
+  }
+
+  revokeEndUserTokens(companyId: string, externalId: string, at: number): Promise<void> {
+    for (const token of this.endUserTokens.values()) {
+      if (token.companyId === companyId && token.externalId === externalId) {
+        this.endUserTokens.set(token.id, { ...token, revokedAt: at });
+      }
+    }
+    return Promise.resolve();
+  }
+
+  getEmbedConfig(companyId: string): Promise<EmbedConfigRecord | undefined> {
+    return Promise.resolve(this.embedConfigs.get(companyId));
+  }
+
+  saveEmbedConfig(config: EmbedConfigRecord): Promise<void> {
+    this.embedConfigs.set(config.companyId, config);
+    return Promise.resolve();
+  }
+
+  isEmbedOriginListed(origin: string): Promise<boolean> {
+    for (const config of this.embedConfigs.values()) {
+      if (this.companies.get(config.companyId)?.status !== "approved") continue;
+      if (config.allowedOrigins.includes(origin)) return Promise.resolve(true);
+    }
+    return Promise.resolve(false);
   }
 
   appendLog(entry: LogRecord): Promise<void> {

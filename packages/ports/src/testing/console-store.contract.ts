@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { ApiKeyRecord, CompanyRecord, ConsoleStore, UserRecord } from "../console";
+import type {
+  ApiKeyRecord,
+  CompanyRecord,
+  ConsoleStore,
+  EmbedConfigRecord,
+  EndUserTokenRecord,
+  UserRecord,
+} from "../console";
 
 export interface ConsoleStoreHarness {
   readonly store: ConsoleStore;
@@ -249,6 +256,127 @@ export function consoleStoreContract(
       await store.appendLog({ id: "00000000-0000-4000-8000-0000000000d2", at: 3, text: "third" });
       await store.appendLog({ id: "00000000-0000-4000-8000-0000000000d3", at: 2, text: "second" });
       expect((await store.listLog(2)).map((l) => l.text)).toEqual(["third", "second"]);
+    });
+
+    describe("end-user tokens", () => {
+      const token = (over: Partial<EndUserTokenRecord> = {}): EndUserTokenRecord => ({
+        id: "00000000-0000-4000-8000-0000000000e1",
+        companyId: company().id,
+        externalId: "cust-42",
+        kind: "identified",
+        attributes: { plan: "pro", seats: 3, vip: true },
+        tokenHash: "eu-sha-1",
+        createdAt: 5_000,
+        expiresAt: 5_000 + 900_000,
+        ...over,
+      });
+
+      it("finds a token by the hash of its secret, with its attributes, and knows no other", async () => {
+        const store = await open();
+        await store.createCompanyAccount(company(), user());
+        await store.saveEndUserToken(token());
+        expect(await store.findEndUserTokenByHash("eu-sha-1")).toEqual(token());
+        expect(await store.findEndUserTokenByHash("nope")).toBeUndefined();
+      });
+
+      it("revokes only the tokens of that person in that company", async () => {
+        const store = await open();
+        await store.createCompanyAccount(company(), user());
+        await store.createCompanyAccount(
+          company({
+            id: "00000000-0000-4000-8000-0000000000c2",
+            name: "Other",
+            adminEmail: "o@o.co",
+          }),
+          user({
+            id: "00000000-0000-4000-8000-0000000000a2",
+            email: "o@o.co",
+            companyId: "00000000-0000-4000-8000-0000000000c2",
+          }),
+        );
+        await store.saveEndUserToken(token());
+        await store.saveEndUserToken(
+          token({
+            id: "00000000-0000-4000-8000-0000000000e2",
+            tokenHash: "eu-sha-2",
+            externalId: "cust-7",
+          }),
+        );
+        await store.saveEndUserToken(
+          token({
+            id: "00000000-0000-4000-8000-0000000000e3",
+            tokenHash: "eu-sha-3",
+            companyId: "00000000-0000-4000-8000-0000000000c2",
+          }),
+        );
+        await store.revokeEndUserTokens(company().id, "cust-42", 6_000);
+        expect((await store.findEndUserTokenByHash("eu-sha-1"))?.revokedAt).toBe(6_000);
+        expect((await store.findEndUserTokenByHash("eu-sha-2"))?.revokedAt).toBeUndefined();
+        expect((await store.findEndUserTokenByHash("eu-sha-3"))?.revokedAt).toBeUndefined();
+      });
+    });
+
+    describe("embed configuration", () => {
+      const other = () =>
+        company({
+          id: "00000000-0000-4000-8000-0000000000c2",
+          name: "Other",
+          adminEmail: "o@o.co",
+        });
+      const otherUser = () =>
+        user({
+          id: "00000000-0000-4000-8000-0000000000a2",
+          email: "o@o.co",
+          companyId: "00000000-0000-4000-8000-0000000000c2",
+        });
+      const config = (over: Partial<EmbedConfigRecord> = {}): EmbedConfigRecord => ({
+        companyId: company().id,
+        theme: "dark",
+        greeting: "Hola, ¿en qué te ayudo?",
+        allowedOrigins: ["https://app.acme.co", "https://acme.co:8443"],
+        updatedAt: 7_000,
+        ...over,
+      });
+
+      it("has none until the company saves one, then replaces it as a whole", async () => {
+        const store = await open();
+        await store.createCompanyAccount(company(), user());
+        expect(await store.getEmbedConfig(company().id)).toBeUndefined();
+        await store.saveEmbedConfig(config());
+        expect(await store.getEmbedConfig(company().id)).toEqual(config());
+        await store.saveEmbedConfig(config({ allowedOrigins: [], greeting: "", updatedAt: 8_000 }));
+        expect(await store.getEmbedConfig(company().id)).toEqual(
+          config({ allowedOrigins: [], greeting: "", updatedAt: 8_000 }),
+        );
+      });
+
+      it("keeps each company's configuration apart", async () => {
+        const store = await open();
+        await store.createCompanyAccount(company(), user());
+        await store.createCompanyAccount(other(), otherUser());
+        await store.saveEmbedConfig(config());
+        expect(await store.getEmbedConfig(other().id)).toBeUndefined();
+      });
+
+      it("says whether an origin is listed by an approved company, matching it exactly", async () => {
+        const store = await open();
+        await store.createCompanyAccount(company({ status: "approved" }), user());
+        await store.createCompanyAccount(other(), otherUser());
+        await store.saveEmbedConfig(config());
+        await store.saveEmbedConfig(
+          config({ companyId: other().id, allowedOrigins: ["https://pending.example"] }),
+        );
+        expect(await store.isEmbedOriginListed("https://app.acme.co")).toBe(true);
+        expect(await store.isEmbedOriginListed("https://acme.co:8443")).toBe(true);
+        // Not exact: other port, other scheme, a parent or a look-alike host, another case.
+        expect(await store.isEmbedOriginListed("https://acme.co")).toBe(false);
+        expect(await store.isEmbedOriginListed("http://app.acme.co")).toBe(false);
+        expect(await store.isEmbedOriginListed("https://app.acme.co.evil.test")).toBe(false);
+        expect(await store.isEmbedOriginListed("https://APP.acme.co")).toBe(false);
+        expect(await store.isEmbedOriginListed("https://app.acme.co%")).toBe(false);
+        // A company that is not approved does not count.
+        expect(await store.isEmbedOriginListed("https://pending.example")).toBe(false);
+      });
     });
 
     it("saves settings per user and overwrites them", async () => {
