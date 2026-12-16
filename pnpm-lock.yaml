@@ -399,8 +399,8 @@ importers:
         specifier: workspace:*
         version: link:../ports
       bullmq:
-        specifier: 6.7.13
-        version: 6.7.13(ioredis@6.1.1(supports-color@7.2.0))(pg@8.23.1)
+        specifier: 6.7.14
+        version: 6.7.14(ioredis@6.1.1(supports-color@7.2.0))(pg@8.23.1)
 
   packages/adapters-skills:
     dependencies:
@@ -1325,8 +1325,8 @@ packages:
     resolution: {integrity: sha512-67xbBmHsLUybwUsV3GakzDq/IcaE7bdwqj3BVasf47RkxthHS8jWUTDVydoODGiIUJbsgqDlII9SAIA83YlfHQ==}
     engines: {node: 20 || >=22}
 
-  bullmq@6.7.13:
-    resolution: {integrity: sha512-j+aacyKNmR0LJReD/IKgsWWTeM74oI40rj/fwhloKPWqaXwp/yO4DePlMiV7UuewqCf8rLO70ymdbaGpoh14fw==}
+  bullmq@6.7.14:
+    resolution: {integrity: sha512-2K39D958zVZhtV1L+1HO1EpRxuLd+isCedyas3vf0jRrjcodm0Q3TozPndz6OEK7yzrUaIHkJQV5kSVt5/Qa8Q==}
     engines: {node: '>=14.18.0'}
     peerDependencies:
       bullmq-otel: '>=2.0.0'
@@ -2973,7 +2973,7 @@ snapshots:
     dependencies:
       balanced-match: 4.0.4
 
-  bullmq@6.7.13(ioredis@6.1.1(supports-color@7.2.0))(pg@8.23.1):
+  bullmq@6.7.14(ioredis@6.1.1(supports-color@7.2.0))(pg@8.23.1):
     dependencies:
       cron-parser: 5.10.7
       msgpackr: 2.1.4
