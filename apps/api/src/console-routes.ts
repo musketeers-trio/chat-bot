@@ -7,6 +7,7 @@ import {
   createKey,
   createSkill,
   deleteSkill,
+  embedAppearanceOfCompany,
   embedConfigOfCompany,
   getCompany,
   getEmbedConfig,
@@ -503,10 +504,10 @@ export function registerConsoleRoutes(
    */
   app.get(`${PREFIX}/embed/companies/:id`, async (request) => {
     consoleOnly(request);
-    return envelope(
-      request,
-      toPublicEmbedPage(unwrap(await embedConfigOfCompany(deps, idParam(request)))),
-    );
+    const companyId = idParam(request);
+    const config = unwrap(await embedConfigOfCompany(deps, companyId));
+    const appearance = unwrap(await embedAppearanceOfCompany(deps, companyId));
+    return envelope(request, toPublicEmbedPage(config, appearance));
   });
   /** The providers and models a company can pick from. Any authenticated caller may read it. */
   app.get(`${PREFIX}/models`, async (request) => {

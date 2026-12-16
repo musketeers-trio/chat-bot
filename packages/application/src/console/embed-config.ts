@@ -143,6 +143,95 @@ export async function embedConfigOfCompany(
   return ok((await deps.store.getEmbedConfig(companyId)) ?? defaults(companyId));
 }
 
+/**
+ * The look of the chat as the company set it in its profile (the Studio screen). Every field is
+ * optional: one that is missing or not safe is left out, and the page falls back to its default.
+ * Only the shape is checked here (the page owns the list of costumes and colors it knows).
+ */
+export interface EmbedAppearance {
+  readonly name?: string;
+  readonly accent?: string;
+  readonly header?: string;
+  readonly costume?: string;
+  readonly season?: string;
+  readonly tone?: string;
+  readonly subtitle?: string;
+  readonly starters?: readonly string[];
+}
+
+const MAX_NAME = 40;
+const MAX_SUBTITLE = 280;
+const MAX_STARTERS = 6;
+const MAX_STARTER = 80;
+// A word the page matches against its own list: never anything that could reach a style or a path.
+const WORD = /^[a-z][a-z0-9_-]{0,23}$/;
+// A six-digit hex color only: the page puts it in a style.
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+
+const lineOf = (raw: unknown, max: number): string | undefined =>
+  typeof raw === "string" && raw.trim() !== "" && raw.length <= max && !CONTROL.test(raw)
+    ? raw
+    : undefined;
+
+const wordOf = (raw: unknown): string | undefined =>
+  typeof raw === "string" && WORD.test(raw) ? raw : undefined;
+
+function startersOf(raw: unknown): readonly string[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_STARTERS) return undefined;
+  const lines = (raw as unknown[]).map((item) => lineOf(item, MAX_STARTER));
+  return lines.every((line) => line !== undefined) ? lines : undefined;
+}
+
+/**
+ * The account whose profile is the company's: the one that registered it, or the earliest active
+ * one when that account is disabled. Another company's account is never read.
+ */
+async function profileOwner(deps: ConsoleDeps, companyId: string, adminEmail: string) {
+  const registrant = await deps.store.findUserByEmail(adminEmail);
+  if (registrant?.companyId === companyId && registrant.disabledAt === undefined) return registrant;
+  return (await deps.store.listUsers())
+    .filter((u) => u.companyId === companyId && u.disabledAt === undefined)
+    .sort((a, b) => a.createdAt - b.createdAt)[0];
+}
+
+/**
+ * What the chat wears, read from the company's saved profile. Public like the rest of the page's
+ * data, so only the look is exposed: never the person's own name, voice, wake word or preferences.
+ */
+export async function embedAppearanceOfCompany(
+  deps: ConsoleDeps,
+  companyId: string,
+): Outcome<EmbedAppearance> {
+  if (!UUID.test(companyId)) return err(notFound("Company"));
+  const company = await deps.store.getCompany(companyId);
+  if (company?.status !== "approved") return err(notFound("Company"));
+  const owner = await profileOwner(deps, companyId, company.adminEmail);
+  const saved = owner === undefined ? undefined : await deps.store.getSettings(owner.id);
+  if (saved === undefined) return ok({});
+
+  const name = lineOf(saved["name"], MAX_NAME);
+  const accent =
+    typeof saved["accent"] === "string" && HEX_COLOR.test(saved["accent"])
+      ? saved["accent"]
+      : undefined;
+  const header = wordOf(saved["header"]);
+  const costume = wordOf(saved["costume"]);
+  const season = wordOf(saved["season"]);
+  const tone = wordOf(saved["tone"]);
+  const subtitle = lineOf(saved["subtitle"], MAX_SUBTITLE);
+  const starters = startersOf(saved["starters"]);
+  return ok({
+    ...(name === undefined ? {} : { name }),
+    ...(accent === undefined ? {} : { accent }),
+    ...(header === undefined ? {} : { header }),
+    ...(costume === undefined ? {} : { costume }),
+    ...(season === undefined ? {} : { season }),
+    ...(tone === undefined ? {} : { tone }),
+    ...(subtitle === undefined ? {} : { subtitle }),
+    ...(starters === undefined ? {} : { starters }),
+  });
+}
+
 /** Whether this company lists exactly this origin. */
 export async function originAllowedFor(
   deps: ConsoleDeps,

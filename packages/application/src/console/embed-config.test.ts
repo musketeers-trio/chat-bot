@@ -1,8 +1,9 @@
-import type { CompanyRecord } from "@chatbot/ports";
+import type { CompanyRecord, UserRecord } from "@chatbot/ports";
 import { FakeClock, InMemoryConsoleStore, fakePasswordHasher } from "@chatbot/ports/testing";
 import { describe, expect, it } from "vitest";
 
 import {
+  embedAppearanceOfCompany,
   embedConfigOfCompany,
   getEmbedConfig,
   normalizeOrigin,
@@ -256,5 +257,118 @@ describe("what the iframe page and the CORS check read", () => {
     expect(
       await originAllowedFor(deps, "00000000-0000-4000-8000-0000000000ff", "https://app.acme.co"),
     ).toBe(false);
+  });
+});
+
+describe("the look the company chose in its profile", () => {
+  const ADMIN = "00000000-0000-4000-8000-0000000000a1";
+  const MEMBER = "00000000-0000-4000-8000-0000000000a2";
+  const account = (id: string, email: string, over: Partial<UserRecord> = {}): UserRecord => ({
+    id,
+    email,
+    passwordHash: "hash",
+    role: "company",
+    companyId: ACME,
+    createdAt: 1_000,
+    ...over,
+  });
+  const studio = {
+    name: "Musk",
+    userName: "Ana Gómez",
+    accent: "#e11d48",
+    header: "solid",
+    costume: "dino",
+    season: "off",
+    tone: "calmado",
+    subtitle: "Pregúntame lo que quieras",
+    starters: ["¿Qué ofrecen?", "Quiero una cotización"],
+    voiceId: "voice-1",
+    wakeWord: true,
+    prefs: { sound: true },
+    theme: "dark",
+  };
+
+  it("reads the look from the account that registered the company, and nothing private", async () => {
+    const { deps, store } = await setup();
+    await store.createUser(account(ADMIN, "ana@acme.co"));
+    await store.saveSettings(ADMIN, studio);
+    expect(await embedAppearanceOfCompany(deps, ACME)).toEqual({
+      ok: true,
+      value: {
+        name: "Musk",
+        accent: "#e11d48",
+        header: "solid",
+        costume: "dino",
+        season: "off",
+        tone: "calmado",
+        subtitle: "Pregúntame lo que quieras",
+        starters: ["¿Qué ofrecen?", "Quiero una cotización"],
+      },
+    });
+    // The person's own name, voice, wake word and preferences never leave the account.
+    expect(JSON.stringify(await embedAppearanceOfCompany(deps, ACME))).not.toMatch(
+      /Ana|voice|wake|sound|userName/,
+    );
+  });
+
+  it.each([
+    ["an accent that could carry style code", { accent: "red;}body{display:none" }, "accent"],
+    ["an accent that is not a six-digit hex", { accent: "#fff" }, "accent"],
+    ["a costume with path characters", { costume: "../secret" }, "costume"],
+    ["a header that is not text", { header: 5 }, "header"],
+    ["a name over 40 characters", { name: "x".repeat(41) }, "name"],
+    ["a subtitle with a control character", { subtitle: "hola\u0000" }, "subtitle"],
+    ["a subtitle over 280 characters", { subtitle: "x".repeat(281) }, "subtitle"],
+    ["starters that are not a list", { starters: "¿Qué ofrecen?" }, "starters"],
+    ["more than six starters", { starters: ["a", "b", "c", "d", "e", "f", "g"] }, "starters"],
+    ["a starter over 80 characters", { starters: ["x".repeat(81)] }, "starters"],
+    ["a starter that is not text", { starters: ["ok", 3] }, "starters"],
+  ])("leaves out %s and keeps the rest", async (_name, bad, field) => {
+    const { deps, store } = await setup();
+    await store.createUser(account(ADMIN, "ana@acme.co"));
+    await store.saveSettings(ADMIN, { ...studio, ...bad });
+    const result = await embedAppearanceOfCompany(deps, ACME);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value).not.toHaveProperty(field);
+    // No row above spoils the tone, so it is the proof that the rest of the look is kept.
+    expect(result.value).toHaveProperty("tone", "calmado");
+  });
+
+  it("is empty until the company has saved a look", async () => {
+    const { deps, store } = await setup();
+    expect(await embedAppearanceOfCompany(deps, ACME)).toEqual({ ok: true, value: {} });
+    await store.createUser(account(ADMIN, "ana@acme.co"));
+    expect(await embedAppearanceOfCompany(deps, ACME)).toEqual({ ok: true, value: {} });
+  });
+
+  it("uses the earliest active account of the company when the registering one is disabled or gone", async () => {
+    const { deps, store } = await setup();
+    await store.createUser(account(ADMIN, "ana@acme.co", { disabledAt: 5_000 }));
+    await store.createUser(account(MEMBER, "leo@acme.co", { createdAt: 2_000 }));
+    await store.saveSettings(ADMIN, { ...studio, costume: "dino" });
+    await store.saveSettings(MEMBER, { ...studio, costume: "mago" });
+    expect(await embedAppearanceOfCompany(deps, ACME)).toMatchObject({
+      ok: true,
+      value: { costume: "mago" },
+    });
+  });
+
+  it("never reads an account of another company, even one with the registering email", async () => {
+    const { deps, store } = await setup();
+    await store.createUser(account(ADMIN, "ana@acme.co", { companyId: OTHER }));
+    await store.saveSettings(ADMIN, studio);
+    expect(await embedAppearanceOfCompany(deps, ACME)).toEqual({ ok: true, value: {} });
+  });
+
+  it("answers 404 for an unknown, malformed or not approved company", async () => {
+    const { deps, store } = await setup();
+    await store.saveCompany(company(OTHER, { status: "pending" }));
+    for (const id of [OTHER, "00000000-0000-4000-8000-0000000000ff", "nope"]) {
+      expect(await embedAppearanceOfCompany(deps, id)).toMatchObject({
+        ok: false,
+        error: { code: "RESOURCE_NOT_FOUND" },
+      });
+    }
   });
 });

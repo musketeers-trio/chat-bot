@@ -248,7 +248,37 @@ describe("GET /embed/companies/:id (what the iframe page reads)", () => {
       theme: "dark",
       greeting: "Hola",
       allowed_origins: [ACME_SITE],
+      appearance: {},
     });
+  });
+
+  it("carries the look the company saved in its profile, and nothing private", async () => {
+    const { call, company, configure } = await setup();
+    const acme = await company("Acme", "ana@acme.co");
+    await configure(acme.userId, [ACME_SITE]);
+    const saved = await call(undefined, "PUT", "/me/settings", {
+      user: acme.userId,
+      headers: { authorization: `Bearer ${API_KEY}` },
+      body: {
+        settings: {
+          name: "Musk",
+          userName: "Ana Gómez",
+          accent: "#e11d48",
+          costume: "dino",
+          tone: "calmado",
+          voiceId: "voice-1",
+        },
+      },
+    });
+    expect(saved.status).toBe(200);
+    const r = await call(API_KEY, "GET", `/embed/companies/${acme.companyId}`);
+    expect(r.json.data.appearance).toEqual({
+      name: "Musk",
+      accent: "#e11d48",
+      costume: "dino",
+      tone: "calmado",
+    });
+    expect(JSON.stringify(r.json)).not.toMatch(/Ana|voice/);
   });
 
   it("is for the shared key only: a company key and a person's token get 404, no key 401", async () => {

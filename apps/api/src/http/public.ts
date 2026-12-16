@@ -1,4 +1,4 @@
-import type { ActivityLine } from "@chatbot/application";
+import type { ActivityLine, EmbedAppearance } from "@chatbot/application";
 import type { Item, Run, RunEvent } from "@chatbot/domain";
 import type {
   ApiKeyRecord,
@@ -167,11 +167,13 @@ export const toPublicEmbedConfig = (c: EmbedConfigRecord) => ({
 });
 
 /** What the iframe page may read before anyone is signed in: nothing about the company's account. */
-export const toPublicEmbedPage = (c: EmbedConfigRecord) => ({
+export const toPublicEmbedPage = (c: EmbedConfigRecord, appearance: EmbedAppearance) => ({
   company_id: c.companyId,
   theme: c.theme,
   greeting: c.greeting,
   allowed_origins: c.allowedOrigins,
+  /** The look the company chose in its profile; each field may be missing. */
+  appearance,
 });
 
 export const toPublicLog = (l: LogRecord) => ({ id: l.id, at: iso(l.at), text: l.text });
