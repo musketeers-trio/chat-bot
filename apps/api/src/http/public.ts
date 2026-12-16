@@ -3,6 +3,7 @@ import type { Item, Run, RunEvent } from "@chatbot/domain";
 import type {
   ApiKeyRecord,
   CompanyRecord,
+  EmbedConfigRecord,
   LogRecord,
   SkillRecord,
   UserRecord,
@@ -155,6 +156,22 @@ export const toPublicKey = (k: ApiKeyRecord) => ({
   created_at: iso(k.createdAt),
   created_by: k.createdBy,
   revoked_at: k.revokedAt === undefined ? null : iso(k.revokedAt),
+});
+
+/** What a company's embedded chat is configured with. */
+export const toPublicEmbedConfig = (c: EmbedConfigRecord) => ({
+  theme: c.theme,
+  greeting: c.greeting,
+  allowed_origins: c.allowedOrigins,
+  updated_at: c.updatedAt === 0 ? null : iso(c.updatedAt),
+});
+
+/** What the iframe page may read before anyone is signed in: nothing about the company's account. */
+export const toPublicEmbedPage = (c: EmbedConfigRecord) => ({
+  company_id: c.companyId,
+  theme: c.theme,
+  greeting: c.greeting,
+  allowed_origins: c.allowedOrigins,
 });
 
 export const toPublicLog = (l: LogRecord) => ({ id: l.id, at: iso(l.at), text: l.text });

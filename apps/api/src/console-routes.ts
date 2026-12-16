@@ -7,7 +7,9 @@ import {
   createKey,
   createSkill,
   deleteSkill,
+  embedConfigOfCompany,
   getCompany,
+  getEmbedConfig,
   getOwnCompany,
   getSettings,
   listCompanies,
@@ -27,6 +29,7 @@ import {
   revokeKey,
   rotateSkillSecret,
   saveByok,
+  saveEmbedConfig,
   saveRules,
   saveSettings,
   setCap,
@@ -45,6 +48,8 @@ import { ApiError } from "./http/errors";
 import {
   toPublicClientEvent,
   toPublicCompany,
+  toPublicEmbedConfig,
+  toPublicEmbedPage,
   toPublicKey,
   toPublicLog,
   toPublicSkill,
@@ -94,6 +99,9 @@ interface Body {
   readonly timeout_ms?: unknown;
   readonly idempotent?: unknown;
   readonly enabled?: unknown;
+  readonly theme?: unknown;
+  readonly greeting?: unknown;
+  readonly allowed_origins?: unknown;
   readonly arguments?: unknown;
 }
 
@@ -467,6 +475,38 @@ export function registerConsoleRoutes(
       }),
     );
     return envelope(request, toPublicCompany(company));
+  });
+  /**
+   * The signed-in company's embed configuration (ADR 0011): where its chat may be shown, and how it
+   * looks. Console users only: the list of origins is a security setting, not for an API key.
+   */
+  app.get(`${PREFIX}/company/embed`, async (request) =>
+    envelope(
+      request,
+      toPublicEmbedConfig(unwrap(await getEmbedConfig(deps, await actorOf(request)))),
+    ),
+  );
+  app.put(`${PREFIX}/company/embed`, async (request) => {
+    const b = bodyOf(request);
+    const config = unwrap(
+      await saveEmbedConfig(deps, await actorOf(request), {
+        theme: b.theme,
+        greeting: b.greeting,
+        allowedOrigins: b.allowed_origins,
+      }),
+    );
+    return envelope(request, toPublicEmbedConfig(config));
+  });
+  /**
+   * What the chat's iframe page needs to frame itself (its `frame-ancestors`). Read by the front's
+   * server with the console's shared key, before any person is known; not for a company's key.
+   */
+  app.get(`${PREFIX}/embed/companies/:id`, async (request) => {
+    consoleOnly(request);
+    return envelope(
+      request,
+      toPublicEmbedPage(unwrap(await embedConfigOfCompany(deps, idParam(request)))),
+    );
   });
   /** The providers and models a company can pick from. Any authenticated caller may read it. */
   app.get(`${PREFIX}/models`, async (request) => {
