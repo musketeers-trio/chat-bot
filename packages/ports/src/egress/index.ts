@@ -13,6 +13,8 @@ export interface EgressRequest {
   readonly timeoutMs: number;
   /** The response body is cut after this many bytes (and flagged `truncated`). */
   readonly maxResponseBytes: number;
+  /** Response headers to return (lower case names). Without it, `headers` is left out. */
+  readonly responseHeaders?: readonly string[];
 }
 
 export type EgressResult =
@@ -21,6 +23,8 @@ export type EgressResult =
       readonly status: number;
       readonly body: string;
       readonly truncated: boolean;
+      /** Only the asked-for `responseHeaders` that came back, by lower case name. */
+      readonly headers?: Readonly<Record<string, string>>;
     }
   /** The destination was refused by policy. Never retried. */
   | { readonly kind: "blocked"; readonly reason: string }

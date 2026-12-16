@@ -3,12 +3,15 @@ import type { Run } from "@chatbot/domain";
 import type {
   Clock,
   CompanyOfRun,
+  McpServerRegistry,
   Persistence,
   SecretBox,
   SkillCall,
   SkillExecutor,
+  SkillInvocation,
   SkillInvoker,
   SkillOutcome,
+  SkillRecord,
   SkillRegistry,
 } from "@chatbot/ports";
 
@@ -24,7 +27,14 @@ export interface HttpSkillExecutorDeps {
    * skill that acts as the person then answers that the session is missing.
    */
   readonly clock?: Clock;
+  /** The companies' MCP servers. Without it an `mcp` skill is unknown (never called). */
+  readonly mcpServers?: McpServerRegistry;
 }
+
+const unknownSkill = (name: string): SkillOutcome => ({
+  ok: false,
+  error: { code: "skill.error.unknown", message: missingSkillMessage(name) },
+});
 
 /**
  * Runs a tool call the model made against the company's own skill.
@@ -47,15 +57,7 @@ export class HttpSkillExecutor implements SkillExecutor {
       owner === undefined
         ? undefined
         : await this.deps.registry.findBySlug(owner.companyId, call.skill);
-    if (skill?.enabled !== true) {
-      return {
-        ok: false,
-        error: {
-          code: "skill.error.unknown",
-          message: missingSkillMessage(call.skill),
-        },
-      };
-    }
+    if (skill?.enabled !== true) return unknownSkill(call.skill);
 
     const problems = argumentProblems(skill.inputSchema, call.arguments);
     if (problems.length > 0) {
@@ -80,6 +82,8 @@ export class HttpSkillExecutor implements SkillExecutor {
         },
       };
     }
+
+    if (skill.kind === "mcp") return this.executeMcp(call, run, skill);
 
     let bearerToken: string | undefined;
     if (skill.auth === "user_token") {
@@ -114,6 +118,60 @@ export class HttpSkillExecutor implements SkillExecutor {
       conversationId: run.conversationId,
     });
     return result.outcome;
+  }
+
+  /**
+   * An `mcp` skill: the tool on its server's current URL, with the server's token. The token is
+   * the company's, sealed per server; the person's credential is never forwarded to an MCP server.
+   */
+  private async executeMcp(call: SkillCall, run: Run, skill: SkillRecord): Promise<SkillOutcome> {
+    const server =
+      skill.mcp === undefined || this.deps.mcpServers === undefined
+        ? undefined
+        : await this.deps.mcpServers.get(skill.companyId, skill.mcp.serverId);
+    if (server === undefined || skill.mcp === undefined) return unknownSkill(call.skill);
+    if (server.apiKeyId !== null && server.sealedToken === null) {
+      // Its API key is revoked or switched off for MCP: the company paused it on purpose.
+      return {
+        ok: false,
+        error: {
+          code: "skill.error.paused",
+          message: `The tool "${call.skill}" is paused by the company right now. Tell the person it is not available and do not retry it.`,
+        },
+      };
+    }
+    const bearerToken =
+      server.sealedToken === null
+        ? undefined
+        : this.deps.secrets.open(server.sealedToken, server.id);
+    // Who is talking, as the company itself named them when it opened the conversation.
+    const endUserId = (
+      await this.deps.persistence.withTenant(call.tenantId, (r) =>
+        r.conversations.get(run.conversationId),
+      )
+    )?.endUserId;
+    const invocation: SkillInvocation = {
+      url: server.url,
+      kind: "mcp",
+      ...(bearerToken === undefined ? {} : { bearerToken }),
+      timeoutMs: skill.timeoutMs,
+      idempotent: skill.idempotent,
+      secret: "",
+      slug: skill.slug,
+      version: skill.version,
+      arguments: call.arguments,
+      mode: "live",
+      callId: call.callId,
+      messageId: call.idempotencyKey,
+      runId: run.id,
+      conversationId: run.conversationId,
+      ...(endUserId === undefined ? {} : { endUserId }),
+      mcp: {
+        tool: skill.mcp.tool,
+        ...(server.protocolVersion === null ? {} : { protocolVersion: server.protocolVersion }),
+      },
+    };
+    return (await this.deps.invoker.invoke(invocation)).outcome;
   }
 
   /** The person's credential for the run's conversation, in the clear, or `undefined` if unusable. */

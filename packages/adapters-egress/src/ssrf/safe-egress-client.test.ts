@@ -232,6 +232,26 @@ describe("SafeEgressClient: real connections (development mode, local server)", 
     });
   });
 
+  it("returns only the response headers asked for, by lower case name", async () => {
+    const port = await listen((_q, s) => {
+      s.writeHead(200, { "Mcp-Session-Id": "abc", "X-Other": "no" });
+      s.end("{}");
+    });
+    const url = `http://127.0.0.1:${String(port)}/`;
+    const asked = await local().post(
+      request({ url, responseHeaders: ["mcp-session-id", "content-type"] }),
+    );
+    expect(asked).toEqual({
+      kind: "response",
+      status: 200,
+      body: "{}",
+      truncated: false,
+      headers: { "mcp-session-id": "abc" },
+    });
+    const plain = await local().post(request({ url }));
+    expect(plain.kind === "response" && "headers" in plain).toBe(false);
+  });
+
   it("cuts a long answer at the limit and says so", async () => {
     const port = await listen((_q, s) => s.end("x".repeat(5_000)));
     const result = await local().post(

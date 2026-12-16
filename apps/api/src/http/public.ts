@@ -4,6 +4,7 @@ import type {
   ApiKeyRecord,
   CompanyRecord,
   LogRecord,
+  McpServerRecord,
   SkillRecord,
   UserRecord,
 } from "@chatbot/ports";
@@ -135,6 +136,7 @@ export const toPublicCompany = (c: CompanyRecord) => ({
           last4: c.byok.last4,
           updated_at: iso(c.byok.updatedAt),
         },
+  skill_source: c.skillSource ?? "api",
 });
 
 /** A row of the platform team's user list. Never carries the password hash. */
@@ -146,7 +148,8 @@ export const toPublicUserRow = (row: { user: UserRecord; companyName?: string })
 });
 
 /** Never carries the key hash. */
-export const toPublicKey = (k: ApiKeyRecord) => ({
+/** `mcpReady`: its sealed copy is kept, so MCP can be switched on without pasting it. */
+export const toPublicKey = (k: ApiKeyRecord, mcpReady?: boolean) => ({
   id: k.id,
   company_id: k.companyId,
   label: k.label,
@@ -155,6 +158,9 @@ export const toPublicKey = (k: ApiKeyRecord) => ({
   created_at: iso(k.createdAt),
   created_by: k.createdBy,
   revoked_at: k.revokedAt === undefined ? null : iso(k.revokedAt),
+  api_enabled: k.apiEnabled ?? true,
+  mcp_enabled: k.mcpEnabled ?? false,
+  mcp_ready: mcpReady ?? false,
 });
 
 export const toPublicLog = (l: LogRecord) => ({ id: l.id, at: iso(l.at), text: l.text });
@@ -193,6 +199,24 @@ export const toPublicSkill = (k: SkillRecord) => ({
   idempotent: k.idempotent,
   enabled: k.enabled,
   version: k.version,
+  /** Where an `mcp` skill comes from; `null` for the others. */
+  mcp: k.mcp === undefined ? null : { server_id: k.mcp.serverId, tool: k.mcp.tool },
   created_at: iso(k.createdAt),
   updated_at: iso(k.updatedAt),
+});
+
+/** An MCP server. Its token never leaves the server: only whether there is one. */
+export const toPublicMcpServer = (m: McpServerRecord) => ({
+  id: m.id,
+  slug: m.slug,
+  url: m.url,
+  has_token: m.sealedToken !== null,
+  /** The platform API key sent as its token, or `null` when it has a token of its own (or none). */
+  api_key_id: m.apiKeyId,
+  /** Its API key is revoked or switched off for MCP: its tools are not called. */
+  paused: m.apiKeyId !== null && m.sealedToken === null,
+  protocol_version: m.protocolVersion,
+  synced_at: m.syncedAt === null ? null : iso(m.syncedAt),
+  created_at: iso(m.createdAt),
+  updated_at: iso(m.updatedAt),
 });

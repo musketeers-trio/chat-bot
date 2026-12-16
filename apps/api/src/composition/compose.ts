@@ -6,10 +6,16 @@ import {
   StandardWebhookSigner,
   NodeSigningSecretGenerator,
 } from "@chatbot/adapters-egress";
-import { HttpSkillInvoker } from "@chatbot/adapters-skills";
+import {
+  HttpSkillInvoker,
+  McpHttpClient,
+  McpSkillInvoker,
+  RoutingSkillInvoker,
+} from "@chatbot/adapters-skills";
 import {
   PostgresClientEventLog,
   PostgresConsoleStore,
+  PostgresMcpServerRegistry,
   PostgresProviderCatalog,
   PostgresPersistence,
   PostgresSkillRegistry,
@@ -46,28 +52,35 @@ export const consoleDeps = (
   pool: pg.Pool,
   secretsKek?: string,
   egressAllowLocal = false,
-): ConsoleDeps => ({
-  store: new PostgresConsoleStore(pgPool(pool)),
-  activityLog: new PostgresClientEventLog(pgPool(pool)),
-  persistence: new PostgresPersistence(pgPool(pool)),
-  hasher: new ScryptPasswordHasher(),
-  minter: new NodeApiKeyMinter(),
-  clock,
-  ids,
-  ...(secretsKek === undefined ? {} : { secrets: new AesGcmSecretBox(secretsKek) }),
-  providers: new PostgresProviderCatalog(pgPool(pool)),
-  probe: createProviderProbe(),
-  skills: {
-    registry: new PostgresSkillRegistry(pgPool(pool)),
-    secretGenerator: new NodeSigningSecretGenerator(),
-    allowLocalUrls: egressAllowLocal,
-    invoker: new HttpSkillInvoker({
-      egress: new SafeEgressClient({ allowLocal: egressAllowLocal }),
-      signer: new StandardWebhookSigner(),
-      clock,
-    }),
-  },
-});
+): ConsoleDeps => {
+  const egress = new SafeEgressClient({ allowLocal: egressAllowLocal });
+  const mcpClient = new McpHttpClient({ egress });
+  const registry = new PostgresSkillRegistry(pgPool(pool));
+  return {
+    store: new PostgresConsoleStore(pgPool(pool)),
+    activityLog: new PostgresClientEventLog(pgPool(pool)),
+    persistence: new PostgresPersistence(pgPool(pool)),
+    hasher: new ScryptPasswordHasher(),
+    minter: new NodeApiKeyMinter(),
+    clock,
+    ids,
+    ...(secretsKek === undefined ? {} : { secrets: new AesGcmSecretBox(secretsKek) }),
+    providers: new PostgresProviderCatalog(pgPool(pool)),
+    probe: createProviderProbe(),
+    skills: {
+      registry,
+      secretGenerator: new NodeSigningSecretGenerator(),
+      allowLocalUrls: egressAllowLocal,
+      // One invoker for every kind: `mcp` skills go to the MCP client, the rest are signed HTTP.
+      invoker: new RoutingSkillInvoker({
+        http: new HttpSkillInvoker({ egress, signer: new StandardWebhookSigner(), clock }),
+        mcp: new McpSkillInvoker({ client: mcpClient, clock }),
+      }),
+      mcpServers: new PostgresMcpServerRegistry(pgPool(pool)),
+      mcpTools: mcpClient,
+    },
+  };
+};
 
 const apiConfig = (config: ApiRuntimeConfig) => ({
   apiKey: config.apiKey,

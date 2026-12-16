@@ -1,4 +1,4 @@
-import { asCallId, asInstant, type JsonObject } from "@chatbot/domain";
+import { asCallId, asEndUserId, asInstant, type JsonObject } from "@chatbot/domain";
 import type {
   CompanyOfRun,
   SecretBox,
@@ -7,9 +7,11 @@ import type {
   SkillInvocationResult,
   SkillInvoker,
   SkillRecord,
+  McpServerRecord,
 } from "@chatbot/ports";
 import {
   FakeClock,
+  InMemoryMcpServerRegistry,
   InMemoryPersistence,
   InMemorySkillRegistry,
   RUN_1,
@@ -70,15 +72,41 @@ const call = (over: Partial<SkillCall> = {}): SkillCall => ({
   ...over,
 });
 
-async function setup(opts: { skills?: SkillRecord[]; company?: string | undefined } = {}) {
+const SERVER = "server-1";
+const mcpSkill = (over: Partial<SkillRecord> = {}): SkillRecord =>
+  skill({
+    id: "skill-mcp",
+    slug: "crm__get_customer",
+    url: "https://old.example.com/mcp",
+    kind: "mcp",
+    sealedSecret: "",
+    confirm: false,
+    mcp: { serverId: SERVER, tool: "get-customer" },
+    ...over,
+  });
+
+async function setup(
+  opts: {
+    skills?: SkillRecord[];
+    company?: string | undefined;
+    servers?: McpServerRecord[];
+    endUserId?: string;
+  } = {},
+) {
   const clock = new FakeClock(1_700_000_000_000);
   const persistence = new InMemoryPersistence();
   await persistence.withTenant(TENANT_A, async (r) => {
-    await r.conversations.create(sampleConversation());
+    await r.conversations.create(
+      sampleConversation(
+        opts.endUserId === undefined ? {} : { endUserId: asEndUserId(opts.endUserId) },
+      ),
+    );
     await r.runs.create(sampleRun());
   });
   const registry = new InMemorySkillRegistry();
   for (const s of opts.skills ?? [skill()]) await registry.insert(s);
+  const mcpServers = new InMemoryMcpServerRegistry(registry);
+  for (const server of opts.servers ?? []) await mcpServers.insert(server);
   const seen: SkillInvocation[] = [];
   const invoker: SkillInvoker = {
     invoke(invocation): Promise<SkillInvocationResult> {
@@ -99,6 +127,7 @@ async function setup(opts: { skills?: SkillRecord[]; company?: string | undefine
     secrets: box,
     invoker,
     clock,
+    mcpServers,
   });
   const credential = (sealed: string, expiresAt: number) =>
     persistence.withTenant(TENANT_A, (r) =>
@@ -109,6 +138,89 @@ async function setup(opts: { skills?: SkillRecord[]; company?: string | undefine
     );
   return { executor, seen, registry, clock, credential };
 }
+
+const server = (over: Partial<McpServerRecord> = {}): McpServerRecord => ({
+  id: SERVER,
+  companyId: COMPANY,
+  slug: "crm",
+  url: "https://mcp.sos.example.com/mcp",
+  sealedToken: box.seal("tok-1", SERVER),
+  apiKeyId: null,
+  protocolVersion: "2025-11-25",
+  syncedAt: 1,
+  createdAt: 1,
+  updatedAt: 1,
+  ...over,
+});
+
+describe("HttpSkillExecutor: MCP skills", () => {
+  it("calls the tool on the server's current URL with its opened token and protocol", async () => {
+    const { executor, seen } = await setup({ skills: [mcpSkill()], servers: [server()] });
+    const out = await executor.execute(call({ skill: "crm__get_customer" }));
+    expect(out).toEqual({ ok: true, data: { id: "s1" } });
+    expect(seen[0]).toMatchObject({
+      kind: "mcp",
+      url: "https://mcp.sos.example.com/mcp",
+      bearerToken: "tok-1",
+      secret: "",
+      mcp: { tool: "get-customer", protocolVersion: "2025-11-25" },
+      messageId: `${RUN_1}:0:call-1`,
+    });
+  });
+
+  it("passes on the end user id the company gave when it opened the conversation", async () => {
+    const { executor, seen } = await setup({
+      skills: [mcpSkill()],
+      servers: [server()],
+      endUserId: "123",
+    });
+    await executor.execute(call({ skill: "crm__get_customer" }));
+    expect(seen[0]?.endUserId).toBe("123");
+  });
+
+  it("passes no end user id when the conversation has none", async () => {
+    const { executor, seen } = await setup({ skills: [mcpSkill()], servers: [server()] });
+    await executor.execute(call({ skill: "crm__get_customer" }));
+    expect(seen[0]).not.toHaveProperty("endUserId");
+  });
+
+  it("sends no token for a server without one", async () => {
+    const { executor, seen } = await setup({
+      skills: [mcpSkill()],
+      servers: [server({ sealedToken: null, protocolVersion: null })],
+    });
+    await executor.execute(call({ skill: "crm__get_customer" }));
+    expect(seen[0]?.bearerToken).toBeUndefined();
+    expect(seen[0]?.mcp).toEqual({ tool: "get-customer" });
+  });
+
+  it("does not call a server whose API key is revoked or off for MCP, and says why", async () => {
+    const { executor, seen } = await setup({
+      skills: [mcpSkill()],
+      servers: [server({ apiKeyId: "key-1", sealedToken: null })],
+    });
+    const out = await executor.execute(call({ skill: "crm__get_customer" }));
+    expect(seen).toHaveLength(0);
+    expect(out).toMatchObject({ ok: false, error: { code: "skill.error.paused" } });
+  });
+
+  it("treats a tool whose server is gone as unknown, without calling anything", async () => {
+    const { executor, seen } = await setup({ skills: [mcpSkill()] });
+    const out = await executor.execute(call({ skill: "crm__get_customer" }));
+    expect(seen).toHaveLength(0);
+    expect(out).toMatchObject({ ok: false, error: { code: "skill.error.unknown" } });
+  });
+
+  it("still waits for the person's confirmation when the tool asks for it", async () => {
+    const { executor, seen } = await setup({
+      skills: [mcpSkill({ confirm: true })],
+      servers: [server()],
+    });
+    const out = await executor.execute(call({ skill: "crm__get_customer" }));
+    expect(seen).toHaveLength(0);
+    expect(out).toMatchObject({ ok: false, error: { code: "skill.error.approval_required" } });
+  });
+});
 
 describe("HttpSkillExecutor", () => {
   it("calls the company's skill with the opened secret and a webhook-id that survives a retry", async () => {

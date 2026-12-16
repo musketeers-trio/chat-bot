@@ -1,3 +1,4 @@
+export * from "./mcp";
 import type {
   CallId,
   JsonObject,
@@ -37,8 +38,9 @@ export interface SkillExecutor {
 /**
  * `webhook`: the platform's own signed envelope, sent as a POST. `http`: a plain REST call to an
  * API the company already has (method, `{param}` in the URL, arguments as the body or the query).
+ * `mcp`: one tool of the company's MCP server, discovered from it (see `McpServerRecord`).
  */
-export type SkillKind = "webhook" | "http";
+export type SkillKind = "webhook" | "http" | "mcp";
 export type SkillMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 /** Whether the call only reads or can change something on the company's side. */
 export type SkillAccess = "read" | "write";
@@ -81,8 +83,16 @@ export interface SkillRecord {
   readonly version: number;
   /** The signing secret, sealed. Never leaves the server in the clear except to sign a call. */
   readonly sealedSecret: string;
+  /** Only for an `mcp` skill: the server it came from and the tool's own name on that server. */
+  readonly mcp?: McpToolRef;
   readonly createdAt: number;
   readonly updatedAt: number;
+}
+
+export interface McpToolRef {
+  readonly serverId: string;
+  /** The tool's name on the server, exactly as `tools/list` gave it (the slug is sanitized). */
+  readonly tool: string;
 }
 
 export interface SkillRegistry {
@@ -109,8 +119,13 @@ export interface SkillInvocation {
   readonly idempotent: boolean;
   /** The signing secret in the clear, opened just for this call. */
   readonly secret: string;
-  /** The person's credential in the clear, for an `http` skill with `auth: "user_token"` only. */
+  /**
+   * In the clear, sent as `Authorization: Bearer`. For an `http` skill with `auth: "user_token"`
+   * it is the person's credential; for an `mcp` skill, the server's access token (if it has one).
+   */
   readonly bearerToken?: string;
+  /** Only for an `mcp` skill: which tool to call and the protocol revision the server spoke. */
+  readonly mcp?: { readonly tool: string; readonly protocolVersion?: string };
   readonly slug: string;
   readonly version: number;
   readonly arguments: JsonObject;
@@ -121,6 +136,11 @@ export interface SkillInvocation {
   readonly messageId: string;
   readonly runId?: string;
   readonly conversationId?: string;
+  /**
+   * Only for an `mcp` skill: the `end_user.id` the company gave when it opened the conversation,
+   * handed back so its server knows who is talking. A label the company chose, never a credential.
+   */
+  readonly endUserId?: string;
 }
 
 export interface SkillInvocationResult {

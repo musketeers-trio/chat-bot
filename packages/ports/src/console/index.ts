@@ -45,7 +45,15 @@ export interface CompanyRecord {
   readonly limits: Limits;
   readonly rules: Rules;
   readonly byok: ByokSummary | null;
+  /** How the company gives the assistant its tools. Absent means `api`. */
+  readonly skillSource?: SkillSource;
 }
+
+/**
+ * `api`: skills the company registers by hand (webhook or HTTP). `mcp`: tools read from its MCP
+ * servers. A company uses one way or the other, never both.
+ */
+export type SkillSource = "api" | "mcp";
 
 export interface UserRecord {
   readonly id: string;
@@ -70,6 +78,13 @@ export interface ApiKeyRecord {
   readonly createdAt: number;
   readonly createdBy: UserRole;
   readonly revokedAt?: number;
+  /** The company's systems may call the API with it. Absent means on. */
+  readonly apiEnabled?: boolean;
+  /**
+   * The platform may send it as the access token to the company's MCP servers linked to it.
+   * Needs a sealed copy of the secret (see `getKeySecret`). Absent means off.
+   */
+  readonly mcpEnabled?: boolean;
 }
 
 export interface LogRecord {
@@ -104,6 +119,13 @@ export interface ConsoleStore {
   saveKey(key: ApiKeyRecord): Promise<void>;
   /** Lookup by the hash of a presented secret. Revoked keys are returned too. */
   findKeyByHash(keyHash: string): Promise<ApiKeyRecord | undefined>;
+  /**
+   * The key's secret, sealed with the key id as owner (see `SecretBox`), kept apart from the key
+   * so it never travels with it. Only for sending it to the company's own MCP servers.
+   */
+  getKeySecret(keyId: string): Promise<string | undefined>;
+  /** Pass `null` to remove it. */
+  saveKeySecret(keyId: string, sealed: string | null): Promise<void>;
 
   /** Append-only. */
   appendLog(entry: LogRecord): Promise<void>;

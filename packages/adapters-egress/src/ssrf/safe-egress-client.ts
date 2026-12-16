@@ -53,6 +53,21 @@ const BODYLESS: ReadonlySet<string> = new Set(["GET", "DELETE"]);
 
 const blocked = (reason: string): EgressResult => ({ kind: "blocked", reason });
 
+/** The asked-for headers that came back, as single strings. `undefined` when none were asked. */
+function pickHeaders(
+  response: IncomingMessage,
+  names: readonly string[] | undefined,
+): Record<string, string> | undefined {
+  if (names === undefined) return undefined;
+  const out: Record<string, string> = {};
+  for (const name of names) {
+    const value = response.headers[name.toLowerCase()];
+    if (typeof value === "string") out[name.toLowerCase()] = value;
+    else if (Array.isArray(value)) out[name.toLowerCase()] = value.join(", ");
+  }
+  return out;
+}
+
 /**
  * The only way the platform calls a URL a tenant controls.
  *
@@ -157,11 +172,13 @@ export class SafeEgressClient implements EgressHttpClient {
         let size = 0;
         let truncated = false;
         const finish = (): void => {
+          const headers = pickHeaders(response, request.responseHeaders);
           done({
             kind: "response",
             status: response.statusCode ?? 0,
             body: Buffer.concat(chunks).toString("utf8"),
             truncated,
+            ...(headers === undefined ? {} : { headers }),
           });
         };
         response.on("data", (chunk: Buffer) => {

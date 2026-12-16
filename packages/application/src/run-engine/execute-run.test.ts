@@ -834,6 +834,22 @@ describe("executeRun: confirmation before a tool runs", () => {
     });
   });
 
+  it("tells the model a rejection is the person's choice, to accept and not offer again", async () => {
+    const w = world();
+    const conversation = await w.conversation();
+    const runId = await w.send(conversation, "refund me");
+    await w.execute(runId);
+    await decide(w, runId, "rejected");
+    await w.execute(runId);
+    const result = (await w.items(conversation)).find((i) => i.type === "tool_result");
+    const message =
+      result?.type === "tool_result" && result.outcome.kind === "error"
+        ? result.outcome.error.message
+        : "";
+    expect(message).toContain("declined");
+    expect(message).toContain("Do not offer it again");
+  });
+
   it("pauses again, without a second approval or event, when the job is delivered twice", async () => {
     const w = world();
     const runId = await w.send(await w.conversation(), "refund me");

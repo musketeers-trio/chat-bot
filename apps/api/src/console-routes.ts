@@ -12,6 +12,7 @@ import {
   getSettings,
   listCompanies,
   listClientActivity,
+  keysReadyForMcp,
   listKeys,
   listLog,
   listProviders,
@@ -28,6 +29,7 @@ import {
   rotateSkillSecret,
   saveByok,
   saveRules,
+  setSkillSource,
   saveSettings,
   setCap,
   setUserDisabled,
@@ -35,6 +37,13 @@ import {
   testByok,
   testSkill,
   updateSkill,
+  connectMcpServer,
+  deleteMcpServer,
+  listMcpServers,
+  syncMcpServer,
+  updateKey,
+  updateMcpServer,
+  type McpServerResult,
   type Actor,
   type ConsoleDeps,
 } from "@chatbot/application";
@@ -47,6 +56,7 @@ import {
   toPublicCompany,
   toPublicKey,
   toPublicLog,
+  toPublicMcpServer,
   toPublicSkill,
   toPublicUser,
   toPublicUserRow,
@@ -72,6 +82,9 @@ interface Body {
   readonly provider?: unknown;
   readonly model?: unknown;
   readonly secret?: unknown;
+  readonly api_enabled?: unknown;
+  readonly mcp_enabled?: unknown;
+  readonly api_key_id?: unknown;
   readonly current_password?: unknown;
   readonly new_password?: unknown;
   readonly label?: unknown;
@@ -94,7 +107,9 @@ interface Body {
   readonly timeout_ms?: unknown;
   readonly idempotent?: unknown;
   readonly enabled?: unknown;
+  readonly skill_source?: unknown;
   readonly arguments?: unknown;
+  readonly token?: unknown;
 }
 
 const bodyOf = (request: FastifyRequest): Body => {
@@ -468,6 +483,12 @@ export function registerConsoleRoutes(
     );
     return envelope(request, toPublicCompany(company));
   });
+  /** How the company gives the assistant its tools: `api` (skills by hand) or `mcp`. */
+  app.put(`${PREFIX}/company/skill-source`, async (request) => {
+    const source = bodyOf(request).skill_source;
+    const company = unwrap(await setSkillSource(deps, await actorOf(request), source));
+    return envelope(request, toPublicCompany(company));
+  });
   /** The providers and models a company can pick from. Any authenticated caller may read it. */
   app.get(`${PREFIX}/models`, async (request) => {
     const only = (request.query as { provider?: unknown } | undefined)?.provider;
@@ -560,7 +581,11 @@ export function registerConsoleRoutes(
         filter !== undefined && UUID.test(filter) ? filter : undefined,
       ),
     );
-    return envelope(request, keys.map(toPublicKey));
+    const ready = await keysReadyForMcp(deps, keys);
+    return envelope(
+      request,
+      keys.map((k) => toPublicKey(k, ready.has(k.id))),
+    );
   });
   app.post(`${PREFIX}/keys`, async (request, reply) => {
     const actor = await actorOf(request);
@@ -569,7 +594,28 @@ export function registerConsoleRoutes(
     const created = unwrap(await createKey(deps, actor, { companyId, label: text(b.label) }));
     void reply.code(201);
     // The secret is returned here, once. It is not stored and cannot be read again.
-    return envelope(request, { key: toPublicKey(created.key), secret: created.secret });
+    const ready = await keysReadyForMcp(deps, [created.key]);
+    return envelope(request, {
+      key: toPublicKey(created.key, ready.has(created.key.id)),
+      secret: created.secret,
+    });
+  });
+  /* One key for both directions: switch it on or off for the API and for MCP. */
+  app.patch(`${PREFIX}/keys/:id`, async (request) => {
+    const actor = await actorOf(request);
+    const b = bodyOf(request);
+    const apiEnabled = optional(b.api_enabled, "api_enabled", "boolean");
+    const mcpEnabled = optional(b.mcp_enabled, "mcp_enabled", "boolean");
+    const secret = optional(b.secret, "secret", "string");
+    const key = unwrap(
+      await updateKey(deps, actor, idParam(request), {
+        ...(apiEnabled === undefined ? {} : { apiEnabled }),
+        ...(mcpEnabled === undefined ? {} : { mcpEnabled }),
+        ...(secret === undefined ? {} : { secret }),
+      }),
+    );
+    const ready = await keysReadyForMcp(deps, [key]);
+    return envelope(request, toPublicKey(key, ready.has(key.id)));
   });
   app.post(`${PREFIX}/keys/:id/revoke`, async (request) =>
     envelope(
@@ -658,6 +704,77 @@ export function registerConsoleRoutes(
     const rotated = unwrap(await rotateSkillSecret(deps, actor, idParam(request)));
     return envelope(request, { skill: toPublicSkill(rotated.skill), secret: rotated.secret });
   });
+  /* the company's MCP servers: each one's tools become skills, off until approved */
+  const mcpResult = (r: McpServerResult) => ({
+    server: toPublicMcpServer(r.server),
+    sync: r.sync,
+  });
+  /** A token is a string, or `null` to stop sending one. */
+  const keyIdOf = (value: unknown): string | null | undefined => {
+    if (value === undefined || value === null) return value;
+    if (typeof value === "string" && UUID.test(value)) return value;
+    throw new ApiError(
+      domainError("VALIDATION_FAILED", "api_key_id must be a key id or null", "tenant", {
+        fields: ["api_key_id"],
+      }),
+    );
+  };
+  const tokenOf = (value: unknown): string | null | undefined => {
+    if (value === undefined || value === null || typeof value === "string") return value;
+    throw new ApiError(
+      domainError("VALIDATION_FAILED", "token must be a string or null", "tenant", {
+        fields: ["token"],
+      }),
+    );
+  };
+  app.get(`${PREFIX}/mcp-servers`, async (request) =>
+    envelope(
+      request,
+      unwrap(await listMcpServers(deps, await companyActorOf(request))).map(toPublicMcpServer),
+    ),
+  );
+  app.post(`${PREFIX}/mcp-servers`, async (request, reply) => {
+    const actor = await companyActorOf(request);
+    const b = bodyOf(request);
+    const token = tokenOf(b.token);
+    const apiKeyId = keyIdOf(b.api_key_id);
+    const made = unwrap(
+      await connectMcpServer(deps, actor, {
+        slug: text(b.slug),
+        url: text(b.url),
+        ...(token === undefined ? {} : { token }),
+        ...(apiKeyId === undefined ? {} : { apiKeyId }),
+      }),
+    );
+    void reply.code(201);
+    return envelope(request, mcpResult(made));
+  });
+  app.patch(`${PREFIX}/mcp-servers/:id`, async (request) => {
+    const actor = await companyActorOf(request);
+    const b = bodyOf(request);
+    const url = optional(b.url, "url", "string");
+    const token = tokenOf(b.token);
+    const apiKeyId = keyIdOf(b.api_key_id);
+    const updated = unwrap(
+      await updateMcpServer(deps, actor, idParam(request), {
+        ...(url === undefined ? {} : { url }),
+        ...(token === undefined ? {} : { token }),
+        ...(apiKeyId === undefined ? {} : { apiKeyId }),
+      }),
+    );
+    return envelope(request, mcpResult(updated));
+  });
+  app.post(`${PREFIX}/mcp-servers/:id/sync`, async (request) => {
+    const actor = await companyActorOf(request);
+    return envelope(request, mcpResult(unwrap(await syncMcpServer(deps, actor, idParam(request)))));
+  });
+  app.delete(`${PREFIX}/mcp-servers/:id`, async (request) => {
+    const actor = await companyActorOf(request);
+    const id = idParam(request);
+    unwrap(await deleteMcpServer(deps, actor, id));
+    return envelope(request, { id, deleted: true });
+  });
+
   app.post(`${PREFIX}/skills/:id/test`, async (request) => {
     const actor = await companyActorOf(request);
     const report = unwrap(

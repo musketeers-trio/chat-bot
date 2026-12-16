@@ -31,12 +31,14 @@ interface Row {
   enabled: boolean;
   version: number;
   signing_secret: string;
+  mcp_server_id: string | null;
+  mcp_tool: string | null;
   created_ms: string;
   updated_ms: string;
 }
 
 const COLUMNS = `id, company_id, slug, description, url, kind, method, access, auth, confirm, input_schema, timeout_ms,
-  idempotent, enabled, version, signing_secret, ${MS("created_at")} AS created_ms, ${MS("updated_at")} AS updated_ms`;
+  idempotent, enabled, version, signing_secret, mcp_server_id, mcp_tool, ${MS("created_at")} AS created_ms, ${MS("updated_at")} AS updated_ms`;
 
 const toSkill = (r: Row): SkillRecord => ({
   id: r.id,
@@ -55,6 +57,9 @@ const toSkill = (r: Row): SkillRecord => ({
   enabled: r.enabled,
   version: r.version,
   sealedSecret: r.signing_secret,
+  ...(r.mcp_server_id === null || r.mcp_tool === null
+    ? {}
+    : { mcp: { serverId: r.mcp_server_id, tool: r.mcp_tool } }),
   createdAt: Number(r.created_ms),
   updatedAt: Number(r.updated_ms),
 });
@@ -100,9 +105,9 @@ export class PostgresSkillRegistry implements SkillRegistry {
       await this.pool.query(
         `INSERT INTO skills (id, company_id, slug, description, url, kind, method, access, auth,
                              confirm, input_schema, timeout_ms, idempotent, enabled, version,
-                             signing_secret, created_at, updated_at)
+                             signing_secret, created_at, updated_at, mcp_server_id, mcp_tool)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-                 ${TS("$17")}, ${TS("$18")})`,
+                 ${TS("$17")}, ${TS("$18")}, $19, $20)`,
         [
           s.id,
           s.companyId,
@@ -122,6 +127,8 @@ export class PostgresSkillRegistry implements SkillRegistry {
           s.sealedSecret,
           s.createdAt,
           s.updatedAt,
+          s.mcp?.serverId ?? null,
+          s.mcp?.tool ?? null,
         ],
       );
       return "created";
@@ -142,7 +149,7 @@ export class PostgresSkillRegistry implements SkillRegistry {
       `UPDATE skills SET description = $3, url = $4, kind = $5, method = $6, access = $7,
                          auth = $8, confirm = $9, input_schema = $10, timeout_ms = $11,
                          idempotent = $12, enabled = $13, version = $14, signing_secret = $15,
-                         updated_at = ${TS("$16")}
+                         updated_at = ${TS("$16")}, mcp_server_id = $17, mcp_tool = $18
         WHERE company_id = $1 AND id = $2`,
       [
         s.companyId,
@@ -161,6 +168,8 @@ export class PostgresSkillRegistry implements SkillRegistry {
         s.version,
         s.sealedSecret,
         s.updatedAt,
+        s.mcp?.serverId ?? null,
+        s.mcp?.tool ?? null,
       ],
     );
   }

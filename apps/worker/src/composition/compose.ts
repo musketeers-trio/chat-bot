@@ -9,13 +9,21 @@ import {
 import {
   PostgresClientEventLog,
   PostgresConsoleStore,
+  PostgresMcpServerRegistry,
   PostgresPersistence,
   PostgresSkillRegistry,
   RedisEventBus,
   createCompanyOfRun,
   pgPool,
 } from "@chatbot/adapters-persistence";
-import { HttpSkillExecutor, HttpSkillInvoker, createRunTools } from "@chatbot/adapters-skills";
+import {
+  HttpSkillExecutor,
+  HttpSkillInvoker,
+  McpHttpClient,
+  McpSkillInvoker,
+  RoutingSkillInvoker,
+  createRunTools,
+} from "@chatbot/adapters-skills";
 import { BullRunQueue } from "@chatbot/adapters-queue";
 import {
   createLogger,
@@ -82,6 +90,7 @@ export function composeWorker(config: WorkerConfig): ComposedWorker {
   const companyOf = createCompanyOfRun({ persistence, store: consoleStore });
   const skillRegistry = new PostgresSkillRegistry(pgPool(pool));
   const clock = { now: () => asInstant(Date.now()) };
+  const egress = new SafeEgressClient({ allowLocal: config.egressAllowLocal });
   // The company's own skills. Their secrets are sealed, so without the key none can be called.
   const skills =
     secrets === undefined
@@ -93,10 +102,10 @@ export function composeWorker(config: WorkerConfig): ComposedWorker {
             registry: skillRegistry,
             secrets,
             clock,
-            invoker: new HttpSkillInvoker({
-              egress: new SafeEgressClient({ allowLocal: config.egressAllowLocal }),
-              signer: new StandardWebhookSigner(),
-              clock,
+            mcpServers: new PostgresMcpServerRegistry(pgPool(pool)),
+            invoker: new RoutingSkillInvoker({
+              http: new HttpSkillInvoker({ egress, signer: new StandardWebhookSigner(), clock }),
+              mcp: new McpSkillInvoker({ client: new McpHttpClient({ egress }), clock }),
             }),
           }),
           resolveTools: createRunTools({ companyOf, registry: skillRegistry }),
