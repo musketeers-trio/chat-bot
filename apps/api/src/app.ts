@@ -70,9 +70,10 @@ const PREFIX = "/api/v1";
 
 /**
  * The only routes an end-user token reaches (ADR 0010: one token, one audience). Everything else
- * answers 404, so a person cannot tell the console's routes from missing ones. Approving is not
- * here on purpose: only the company decides an approval (decision 3, 2026-12-15). A person can
- * read the pending approvals of their own run, so the chat can show it is waiting.
+ * answers 404, so a person cannot tell the console's routes from missing ones. A person reads and
+ * decides the pending approvals of their own run, so the embedded chat can ask them in place.
+ * (Decision of 2026-12-16: "Cualquier persona del chat"; it replaces "Solo la empresa" of
+ * 2026-12-15. The company's own key can still decide any approval of its runs.)
  */
 const END_USER_ROUTES: readonly (readonly [method: string, path: RegExp])[] = [
   ["POST", /^\/api\/v1\/conversations$/],
@@ -82,6 +83,7 @@ const END_USER_ROUTES: readonly (readonly [method: string, path: RegExp])[] = [
   ["GET", /^\/api\/v1\/runs\/[^/]+$/],
   ["POST", /^\/api\/v1\/runs\/[^/]+\/cancel$/],
   ["GET", /^\/api\/v1\/runs\/[^/]+\/approvals$/],
+  ["POST", /^\/api\/v1\/runs\/[^/]+\/approvals$/],
   ["GET", /^\/api\/v1\/runs\/[^/]+\/events$/],
 ];
 const END_USER_TOKEN_PREFIX = "eu_";
@@ -619,14 +621,17 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
     if (typeof body.input_hash !== "string" || body.input_hash === "") {
       throw bad("input_hash", "input_hash must be a non-empty string");
     }
-    // Who decided is recorded: the company's key stands for the company, a signed-in person for themself.
+    // Who decided is recorded: the company's key stands for the company, a person's token for that
+    // person, a signed-in console user for themself.
     const userId = request.companyId === "" ? await callerOf(request) : undefined;
     const decidedBy =
-      request.companyId !== ""
-        ? `company:${request.companyId}`
-        : userId === undefined
-          ? "api"
-          : `user:${userId}`;
+      request.audience === "end_user"
+        ? `end_user:${request.endUserId}`
+        : request.companyId !== ""
+          ? `company:${request.companyId}`
+          : userId === undefined
+            ? "api"
+            : `user:${userId}`;
     const decided = unwrap(
       await decideApproval(deps, {
         tenantId: request.tenantId,

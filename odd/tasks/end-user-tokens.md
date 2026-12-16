@@ -38,7 +38,7 @@ Out of scope: per-company origins and CORS, `frame-ancestors`, embed config (pha
 
 Known gaps (not built, on purpose):
 
-- G1. RESOLVED by the user (decision 3, L5): only the company approves. `POST /runs/:id/approvals` answers 404 to an end-user token, as built; the person can still read their own pending approvals. Nothing left to do here. The widget must show "waiting for approval" and the company decides with its key or in the console.
+- G1. CHANGED by the user on 2026-12-16 (L7): "Cualquier persona del chat" can decide the approvals of their own run. `POST /runs/:id/approvals` now works with an end-user token for that person's own runs (another person's run is 404; `x-user-id` with the token is 401); the decision is recorded as `end_user:<external_id>`. The company key can still decide any approval of its runs.
 - G2. A person can list their conversations (T7) but cannot rename or delete one: those routes stay 404 for an end-user token. The list is not paginated, like the console's.
 - G3. No `Idempotency-Key` deduplication (A2) and no revoke endpoint (the store can revoke; nothing calls it).
 - G4. No per-token or per-tenant rate limit yet (ADR 0010 point 8). The company's own `limits.rpm` is not applied to end-user calls.
@@ -52,3 +52,4 @@ Known gaps (not built, on purpose):
 - L5 (2026-12-15) User, asked who approves sensitive actions (decision 3): "Solo la empresa". Not recorded in `ai/app-logic/phases-and-decisions.md` (rule 11: only on the user's explicit request).
 - L4 Independent verifier (high risk, item 2): S1 to S7 met, no blockers, about 190 probes (path tricks, methods, cross-person, cross-company, body injection, 401 equality, validation) in a scratch copy. Not done by it: Postgres storage check, a request-by-request baseline comparison (existing behavior rests on the existing suite, which passes). Advisories, none fixed: `x-user-id` is ignored on the mint route (every other company-key route answers 401); a whitespace-only `external_id` is accepted; the allow-list matches the raw URL while Fastify routes on the decoded one (fails closed today, a risk if route matching changes).
 - L3 A combined `git commit` command was denied by the permission layer. Nothing is committed on `feat/embed-end-user-tokens`; ADR 0011 and its index row are also uncommitted.
+- L7 (2026-12-16) User, asked who should see Aprobar/Rechazar inside the embedded chat: "Cualquier persona del chat" (replaces L5 "Solo la empresa"). Tests: `apps/api/src/end-user-approvals.test.ts` (RED 3 failing with 404, GREEN 6); the old "cannot decide an approval: only the company does" test was removed. Risk: item 2 (security: who may authorize sensitive actions). No independent verifier run for this slice.

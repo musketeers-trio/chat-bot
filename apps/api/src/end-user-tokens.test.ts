@@ -345,20 +345,6 @@ describe("an end-user token", () => {
     expect([r.status, r.json.data]).toEqual([200, []]);
   });
 
-  it("cannot decide an approval: only the company does (404)", async () => {
-    const { call, company, mint } = await setup();
-    const acme = await company("Acme", "ana@acme.co");
-    const token = await mint(acme.secret, "cust-1");
-    const id = (await call(token, "POST", "/conversations")).json.data.id as string;
-    const runId = (
-      await call(token, "POST", `/conversations/${id}/messages`, { body: { text: "x" } })
-    ).json.data.run.id as string;
-    const r = await call(token, "POST", `/runs/${runId}/approvals`, {
-      body: { call_id: "c1", decision: "approve", input_hash: "h" },
-    });
-    expect(r.status).toBe(404);
-  });
-
   it("is refused with the same answer when wrong, expired, revoked or its company is suspended", async () => {
     const { call, company, mint, clock, store, consoleDeps, rootActor } = await setup();
     const acme = await company("Acme", "ana@acme.co");
