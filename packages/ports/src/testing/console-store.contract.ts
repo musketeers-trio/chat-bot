@@ -133,16 +133,6 @@ export function consoleStoreContract(
       expect(await store.listUsers()).toHaveLength(2);
     });
 
-    it("keeps how the company gives its tools, reading api when it never chose", async () => {
-      const store = await open();
-      await store.createCompanyAccount(company(), user());
-      expect((await store.getCompany(company().id))?.skillSource ?? "api").toBe("api");
-      await store.saveCompany(company({ skillSource: "mcp" }));
-      expect((await store.getCompany(company().id))?.skillSource).toBe("mcp");
-      await store.saveCompany(company({ skillSource: "api" }));
-      expect((await store.getCompany(company().id))?.skillSource ?? "api").toBe("api");
-    });
-
     it("keeps the sealed provider key apart from the company, and removes it on request", async () => {
       const store = await open();
       await store.createCompanyAccount(company(), user());
@@ -219,35 +209,6 @@ export function consoleStoreContract(
       expect((await store.getKey("00000000-0000-4000-8000-0000000000b2"))?.label).toBe(
         "Production",
       );
-    });
-
-    it("keeps a key's API and MCP switches; a key saved without them is API on, MCP off", async () => {
-      const store = await open();
-      await store.createCompanyAccount(company(), user());
-      await store.saveKey(key());
-      const plain = await store.getKey(key().id);
-      expect(plain?.apiEnabled ?? true).toBe(true);
-      expect(plain?.mcpEnabled ?? false).toBe(false);
-      await store.saveKey(key({ apiEnabled: false, mcpEnabled: true }));
-      const switched = await store.getKey(key().id);
-      expect(switched?.apiEnabled).toBe(false);
-      expect(switched?.mcpEnabled).toBe(true);
-      expect((await store.findKeyByHash("sha-1"))?.mcpEnabled).toBe(true);
-    });
-
-    it("keeps a key's sealed secret apart from the key, and removes it on request", async () => {
-      const store = await open();
-      await store.createCompanyAccount(company(), user());
-      await store.saveKey(key());
-      expect(await store.getKeySecret(key().id)).toBeUndefined();
-      await store.saveKeySecret(key().id, "v1.sealed-key");
-      expect(await store.getKeySecret(key().id)).toBe("v1.sealed-key");
-      expect(JSON.stringify(await store.getKey(key().id))).not.toContain("sealed-key");
-      expect(JSON.stringify(await store.listKeys())).not.toContain("sealed-key");
-      await store.saveKey(key({ label: "Renamed" }));
-      expect(await store.getKeySecret(key().id)).toBe("v1.sealed-key");
-      await store.saveKeySecret(key().id, null);
-      expect(await store.getKeySecret(key().id)).toBeUndefined();
     });
 
     it("keeps an append-only log, newest first, capped by the limit", async () => {

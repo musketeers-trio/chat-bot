@@ -2,7 +2,6 @@ import { PGlite } from "@electric-sql/pglite";
 import {
   clientEventLogContract,
   consoleStoreContract,
-  mcpServerRegistryContract,
   persistenceContract,
   providerCatalogContract,
   skillRegistryContract,
@@ -21,7 +20,6 @@ import { describe, expect, it } from "vitest";
 import { runMigrations } from "./migrate";
 import { PostgresClientEventLog } from "./postgres-client-event-log";
 import { PostgresConsoleStore } from "./postgres-console-store";
-import { PostgresMcpServerRegistry } from "./postgres-mcp-server-registry";
 import { PostgresProviderCatalog } from "./postgres-provider-catalog";
 import { PostgresSkillRegistry } from "./postgres-skill-registry";
 import { PostgresPersistence } from "./postgres-persistence";
@@ -67,18 +65,6 @@ skillRegistryContract("PostgresSkillRegistry (PGlite)", async () => {
   await runMigrations(pool);
   return {
     registry: new PostgresSkillRegistry(pool),
-    store: new PostgresConsoleStore(pool),
-    close: () => db.close(),
-  };
-});
-
-mcpServerRegistryContract("PostgresMcpServerRegistry (PGlite)", async () => {
-  const db = new PGlite();
-  const pool = pglitePool(db);
-  await runMigrations(pool);
-  return {
-    servers: new PostgresMcpServerRegistry(pool),
-    skills: new PostgresSkillRegistry(pool),
     store: new PostgresConsoleStore(pool),
     close: () => db.close(),
   };

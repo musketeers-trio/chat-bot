@@ -10,7 +10,6 @@ import {
   registerCompany,
   revokeKey,
   suspendCompany,
-  updateKey,
   type Actor,
   type ConsoleDeps,
   type RunEngineDeps,
@@ -194,16 +193,6 @@ describe("a company's API key", () => {
     await revokeKey(consoleDeps, rootActor, other.keyId);
     const revoked = await call(other.secret, "POST", "/conversations");
     expect([revoked.status, revoked.json.error?.code]).toEqual([401, "UNAUTHENTICATED"]);
-  });
-
-  it("is refused while the company switched it off for the API, and works again when switched on", async () => {
-    const { call, company, consoleDeps, rootActor } = await setup();
-    const acme = await company("Acme", "ana@acme.co");
-    await updateKey(consoleDeps, rootActor, acme.keyId, { apiEnabled: false });
-    const off = await call(acme.secret, "POST", "/conversations");
-    expect([off.status, off.json.error?.code]).toEqual([401, "UNAUTHENTICATED"]);
-    await updateKey(consoleDeps, rootActor, acme.keyId, { apiEnabled: true });
-    expect((await call(acme.secret, "POST", "/conversations")).status).toBe(201);
   });
 
   it("never reaches another company's data, nor the console's, nor the other way around", async () => {

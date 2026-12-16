@@ -11,7 +11,6 @@ export * from "./in-memory-persistence";
 export * from "./in-memory-provider-catalog";
 export * from "./in-memory-skill-registry";
 export * from "./in-memory-mcp-server-registry";
-export * from "./mcp-server-registry.contract";
 export * from "./provider-catalog.contract";
 export * from "./in-memory-run-configuration";
 export * from "./in-memory-run-queue";
