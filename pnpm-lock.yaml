@@ -420,8 +420,8 @@ importers:
         specifier: workspace:*
         version: link:../ports
       '@strands-agents/sdk':
-        specifier: 1.27.0
-        version: 1.27.0(@modelcontextprotocol/client@2.5.0)(@opentelemetry/api@1.10.0)(@smithy/types@4.21.0)(zod@4.6.7)
+        specifier: 1.28.0
+        version: 1.28.0(@modelcontextprotocol/client@2.5.0)(@opentelemetry/api@1.10.0)(@smithy/types@4.21.0)(zod@4.6.7)
       pg:
         specifier: 8.23.1
         version: 8.23.1
@@ -1079,8 +1079,8 @@ packages:
     resolution: {integrity: sha512-4zXqqxCPZFUQ5ByaqaCrMCiaKo2aJ7df05sVEy+hdWMtDzNXIkPoy8S0ZpgYZSrBAii/3YtLAAkfq92lNeEd0g==}
     engines: {node: '>=18.0.0'}
 
-  '@strands-agents/sdk@1.27.0':
-    resolution: {integrity: sha512-eh0nJP80HftsGatWaEpVLQajGBnCQS/hrxjMlDkV5uV1cqOrHSHovNA9fa3T4LZOGU6mAZMm6siUTiCJU6WjMQ==}
+  '@strands-agents/sdk@1.28.0':
+    resolution: {integrity: sha512-wNjOFpFcQnYZFEYShsddvhJ0WsxDpaQeKo1Wpohp1KibfVuqTLliaBk4I3KLtopgx8SdqEUjj1s/WVmibJ7/Wg==}
     engines: {node: '>=22.0.0'}
     peerDependencies:
       '@a2a-js/sdk': ^0.3.10
@@ -2770,7 +2770,7 @@ snapshots:
     dependencies:
       tslib: 2.9.1
 
-  '@strands-agents/sdk@1.27.0(@modelcontextprotocol/client@2.5.0)(@opentelemetry/api@1.10.0)(@smithy/types@4.21.0)(zod@4.6.7)':
+  '@strands-agents/sdk@1.28.0(@modelcontextprotocol/client@2.5.0)(@opentelemetry/api@1.10.0)(@smithy/types@4.21.0)(zod@4.6.7)':
     dependencies:
       '@aws-sdk/client-bedrock-runtime': 3.1189.0
       '@aws-sdk/credential-provider-node': 3.972.102
