@@ -41,7 +41,7 @@ const runIn = (tenant: string): Run => ({
   createdAt: 1 as never,
 });
 
-async function world(tenant: string, owner?: string) {
+async function world(tenant: string, owner?: string, appId?: string) {
   const store = new InMemoryConsoleStore();
   await store.createCompanyAccount(company, {
     id: USER,
@@ -67,12 +67,28 @@ async function world(tenant: string, owner?: string) {
       status: "bot",
       createdAt: 1 as never,
       ...(owner === undefined ? {} : { userId: owner }),
+      ...(appId === undefined ? {} : { appId }),
     }),
   );
   return createCompanyOfRun({ persistence, store });
 }
 
 describe("createCompanyOfRun", () => {
+  const APP = "00000000-0000-4000-8000-0000000000f9";
+
+  it("carries the app the thread was opened for, by a key or by a console user", async () => {
+    expect(await (await world(COMPANY, undefined, APP))(runIn(COMPANY))).toEqual({
+      companyId: COMPANY,
+      viaConsole: false,
+      appId: APP,
+    });
+    expect(await (await world(MVP, USER, APP))(runIn(MVP))).toEqual({
+      companyId: COMPANY,
+      viaConsole: true,
+      appId: APP,
+    });
+  });
+
   it("a thread opened by a console user belongs to that user's company", async () => {
     expect(await (await world(MVP, USER))(runIn(MVP))).toEqual({
       companyId: COMPANY,

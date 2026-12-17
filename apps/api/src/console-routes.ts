@@ -4,8 +4,12 @@ import {
   changeOwnPassword,
   checkByokModels,
   createStaff,
+  createApp,
   createKey,
   createSkill,
+  getApp,
+  listApps,
+  updateApp,
   deleteSkill,
   embedAppearanceOfCompany,
   embedConfigOfCompany,
@@ -56,6 +60,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 
 import { ApiError } from "./http/errors";
 import {
+  toPublicApp,
   toPublicClientEvent,
   toPublicCompany,
   toPublicEmbedConfig,
@@ -76,6 +81,10 @@ const MAX_TRACKED = 10_000;
 
 /** Every field a body may carry; each is validated by the use case that reads it. */
 interface Body {
+  readonly name?: unknown;
+  readonly config?: unknown;
+  readonly app_id?: unknown;
+  readonly rule?: unknown;
   readonly company?: unknown;
   readonly company_id?: unknown;
   readonly email?: unknown;
@@ -132,6 +141,28 @@ interface TypeOf {
   readonly boolean: boolean;
 }
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
+/**
+ * An app's configuration from snake_case to the record's names. Anything unexpected is passed on
+ * as it is, so the use case can refuse it and name the field.
+ */
+const appConfigOf = (value: unknown): unknown => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  const { rules_set: rulesSet, ...rest } = value as Record<string, unknown>;
+  if (rulesSet === undefined) return rest;
+  if (typeof rulesSet !== "object" || rulesSet === null || Array.isArray(rulesSet))
+    return { ...rest, rulesSet };
+  const r = rulesSet as Record<string, unknown>;
+  return {
+    ...rest,
+    rulesSet: {
+      onlyMyBusiness: r["only_my_business"],
+      noPrices: r["no_prices"],
+      handoff: r["handoff"],
+      hidePersonalData: r["hide_personal_data"],
+      extra: r["extra"],
+    },
+  };
+};
 const limitsOf = (value: unknown): { rpm: number; monthlyTokens: number } => {
   const v = typeof value === "object" && value !== null ? (value as Body) : {};
   return { rpm: Number(v.rpm), monthlyTokens: Number(v.monthly_tokens) };
@@ -612,6 +643,44 @@ export function registerConsoleRoutes(
     ),
   );
 
+  /* the company's apps: each one has its own keys, skills and set-up */
+  app.get(`${PREFIX}/apps`, async (request) => {
+    const filter = (request.query as { company_id?: string } | undefined)?.company_id;
+    const apps = unwrap(
+      await listApps(
+        deps,
+        await actorOf(request),
+        filter !== undefined && UUID.test(filter) ? filter : undefined,
+      ),
+    );
+    return envelope(request, apps.map(toPublicApp));
+  });
+  app.post(`${PREFIX}/apps`, async (request, reply) => {
+    const made = unwrap(
+      await createApp(deps, await companyActorOf(request), { name: text(bodyOf(request).name) }),
+    );
+    void reply.code(201);
+    return envelope(request, toPublicApp(made));
+  });
+  app.get(`${PREFIX}/apps/:id`, async (request) =>
+    envelope(
+      request,
+      toPublicApp(unwrap(await getApp(deps, await companyActorOf(request), idParam(request)))),
+    ),
+  );
+  app.patch(`${PREFIX}/apps/:id`, async (request) => {
+    const actor = await companyActorOf(request);
+    const b = bodyOf(request);
+    const name = optional(b.name, "name", "string");
+    const changed = unwrap(
+      await updateApp(deps, actor, idParam(request), {
+        ...(name === undefined ? {} : { name }),
+        ...(b.config === undefined ? {} : { config: appConfigOf(b.config) }),
+      }),
+    );
+    return envelope(request, toPublicApp(changed));
+  });
+
   /* platform API keys */
   app.get(`${PREFIX}/keys`, async (request) => {
     const filter = (request.query as { company_id?: string } | undefined)?.company_id;
@@ -632,7 +701,14 @@ export function registerConsoleRoutes(
     const actor = await actorOf(request);
     const b = bodyOf(request);
     const companyId = actor.role === "company" ? (actor.companyId ?? "") : text(b.company_id);
-    const created = unwrap(await createKey(deps, actor, { companyId, label: text(b.label) }));
+    const appId = optional(b.app_id, "app_id", "string");
+    const created = unwrap(
+      await createKey(deps, actor, {
+        companyId,
+        label: text(b.label),
+        ...(appId === undefined ? {} : { appId }),
+      }),
+    );
     void reply.code(201);
     // The secret is returned here, once. It is not stored and cannot be read again.
     const ready = await keysReadyForMcp(deps, [created.key]);
@@ -666,12 +742,15 @@ export function registerConsoleRoutes(
   );
 
   /* the company's skills: capabilities of its own app that the assistant may call */
-  app.get(`${PREFIX}/skills`, async (request) =>
-    envelope(
+  app.get(`${PREFIX}/skills`, async (request) => {
+    const appId = (request.query as { app_id?: string } | undefined)?.app_id;
+    if (appId !== undefined && !UUID.test(appId))
+      throw new ApiError(domainError("RESOURCE_NOT_FOUND", "App not found", "tenant"));
+    return envelope(
       request,
-      unwrap(await listSkills(deps, await companyActorOf(request))).map(toPublicSkill),
-    ),
-  );
+      unwrap(await listSkills(deps, await companyActorOf(request), appId)).map(toPublicSkill),
+    );
+  });
   app.post(`${PREFIX}/skills`, async (request, reply) => {
     const actor = await companyActorOf(request);
     const b = bodyOf(request);
@@ -682,8 +761,12 @@ export function registerConsoleRoutes(
     const access = optional(b.access, "access", "string");
     const auth = optional(b.auth, "auth", "string");
     const confirm = optional(b.confirm, "confirm", "boolean");
+    const appId = optional(b.app_id, "app_id", "string");
+    const rule = optional(b.rule, "rule", "string");
     const created = unwrap(
       await createSkill(deps, actor, {
+        ...(appId === undefined ? {} : { appId }),
+        ...(rule === undefined ? {} : { rule }),
         slug: text(b.slug),
         description: text(b.description),
         url: text(b.url),
@@ -718,8 +801,10 @@ export function registerConsoleRoutes(
     const access = optional(b.access, "access", "string");
     const auth = optional(b.auth, "auth", "string");
     const confirm = optional(b.confirm, "confirm", "boolean");
+    const rule = optional(b.rule, "rule", "string");
     const updated = unwrap(
       await updateSkill(deps, actor, id, {
+        ...(rule === undefined ? {} : { rule }),
         ...(description === undefined ? {} : { description }),
         ...(url === undefined ? {} : { url }),
         ...(method === undefined ? {} : { method }),

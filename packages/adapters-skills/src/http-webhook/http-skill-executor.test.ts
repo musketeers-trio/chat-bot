@@ -70,7 +70,9 @@ const call = (over: Partial<SkillCall> = {}): SkillCall => ({
   ...over,
 });
 
-async function setup(opts: { skills?: SkillRecord[]; company?: string | undefined } = {}) {
+async function setup(
+  opts: { skills?: SkillRecord[]; company?: string | undefined; appId?: string } = {},
+) {
   const clock = new FakeClock(1_700_000_000_000);
   const persistence = new InMemoryPersistence();
   await persistence.withTenant(TENANT_A, async (r) => {
@@ -90,7 +92,11 @@ async function setup(opts: { skills?: SkillRecord[]; company?: string | undefine
     Promise.resolve(
       "company" in opts && opts.company === undefined
         ? undefined
-        : { companyId: opts.company ?? COMPANY, viaConsole: true },
+        : {
+            companyId: opts.company ?? COMPANY,
+            viaConsole: true,
+            ...(opts.appId === undefined ? {} : { appId: opts.appId }),
+          },
     );
   const executor = new HttpSkillExecutor({
     persistence,
@@ -176,6 +182,21 @@ describe("HttpSkillExecutor", () => {
       error: { code: "skill.error.unknown" },
     });
     expect(seen).toHaveLength(0);
+  });
+
+  it("in a thread of one app, does not reach a skill of another app of the same company", async () => {
+    const TIENDA = "00000000-0000-4000-8000-0000000000d1";
+    const other = await setup({
+      skills: [skill({ appId: "00000000-0000-4000-8000-0000000000d2" })],
+      appId: TIENDA,
+    });
+    expect(await other.executor.execute(call())).toMatchObject({
+      ok: false,
+      error: { code: "skill.error.unknown" },
+    });
+    expect(other.seen).toHaveLength(0);
+    const own = await setup({ skills: [skill({ appId: TIENDA })], appId: TIENDA });
+    expect(await own.executor.execute(call())).toMatchObject({ ok: true });
   });
 
   it("answers as unknown when the run belongs to no company", async () => {

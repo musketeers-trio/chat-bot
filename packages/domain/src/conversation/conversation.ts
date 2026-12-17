@@ -16,4 +16,9 @@ export interface Conversation {
   readonly title?: string;
   /** Who is talking, as the company knows them (`end_user.id`). Absent when it did not say. */
   readonly endUserId?: EndUserId;
+  /**
+   * The company's app the thread was opened for (the app of the key that opened it). The run uses
+   * that app's AI and skills. Absent: what the company has as a whole.
+   */
+  readonly appId?: string;
 }

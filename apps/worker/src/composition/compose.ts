@@ -108,7 +108,7 @@ export function composeWorker(config: WorkerConfig): ComposedWorker {
               mcp: new McpSkillInvoker({ client: new McpHttpClient({ egress }), clock }),
             }),
           }),
-          resolveTools: createRunTools({ companyOf, registry: skillRegistry }),
+          resolveTools: createRunTools({ companyOf, registry: skillRegistry, apps: consoleStore }),
         };
 
   const ids = { next: () => randomUUID() };

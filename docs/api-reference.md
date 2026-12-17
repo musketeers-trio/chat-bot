@@ -351,6 +351,38 @@ The catalog itself only grows: models are never removed from it, because older a
 
 - Treat the API key like a password: whoever holds it can replace your provider key.
 
+## Apps
+
+A company connects one or more of its own apps. Each app has its own keys (for example one for tests and one for production), its own skills and its own set-up. Apps never share skills. These routes work with your API key and from the Musk console.
+
+| Route              | Body                                | Answer                                  |
+| ------------------ | ----------------------------------- | --------------------------------------- |
+| `GET /apps`        | none                                | `[ app ]`, newest first                 |
+| `POST /apps`       | `name` (1 to 60 characters)         | `201 app`, with no set-up               |
+| `GET /apps/{id}`   | none                                | `app`                                   |
+| `PATCH /apps/{id}` | any of `name`, `config` (see below) | `app`. `config` is replaced as a whole. |
+
+Creating and changing need the company to be `approved` (`422` otherwise). An app of another company is `404`. A company may have 20 apps.
+
+To create a key or a skill inside an app, send its `app_id` to `POST /keys` or `POST /skills`. A key or a skill never moves to another app. `GET /skills?app_id={id}` lists one app's skills.
+
+A conversation opened with a key of an app belongs to that app: the assistant offers only that app's skills (none if the app has `config.skills: false`), each with its `rule`, and answers with the provider the app chose. If the app chose a provider your company has not connected, the run fails with `LLM_NOT_CONFIGURED`. Keys of the other apps get `404` for that conversation. A key without an app keeps working with all the company's skills and provider.
+
+### The app object
+
+| Field                                          | Type            | Meaning                                                                                                                                                                           |
+| ---------------------------------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                                           | uuid            |                                                                                                                                                                                   |
+| `name`                                         | string          | 1 to 60 characters.                                                                                                                                                               |
+| `created_at`                                   | string          | ISO-8601.                                                                                                                                                                         |
+| `config.ai`                                    | string or null  | The provider that answers for this app, with your own key (`openai`, `anthropic`, `google`). `null`: none.                                                                        |
+| `config.know`, `config.rules`, `config.skills` | boolean or null | Whether the app uses each piece. `null`: not set.                                                                                                                                 |
+| `config.rules_set`                             | object or null  | The app's own rules, same fields as the company's (`only_my_business`, `no_prices`, `handoff`, `hide_personal_data`, `extra` up to 1000 characters). `null`: the company's rules. |
+| `config.sources`                               | array or null   | Ids of the knowledge sources the app uses (at most 100). `null`: all of them.                                                                                                     |
+| `config.layout`                                | object or null  | Where the console placed the nodes of the canvas. At most 16 KiB. Not used by the assistant.                                                                                      |
+
+A wrong value answers `422` naming the field, for example `config.ai`.
+
 ## Skills
 
 A skill is one capability of your own app that the assistant may call. These routes work with your API key and from the Musk console, and both see the same skills.
@@ -365,36 +397,38 @@ There are **two kinds**:
 | Arguments go in       | The path (`{id}`), the query (`GET`, `DELETE`) or the JSON body | A JSON envelope that also carries ids and the skill version |
 | Can act as the person | **Yes** (`auth: "user_token"`)                                  | No, never                                                   |
 
-| Route                             | Body                                                                                                                             | Answer                                                                                                 |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `GET /skills`                     | none                                                                                                                             | `[ skill ]` ordered by `slug`                                                                          |
-| `POST /skills`                    | `slug`, `description`, `url`, `input_schema`; optional `kind`, `method`, `access`, `auth`, `confirm`, `timeout_ms`, `idempotent` | `201 { skill, secret, advice }`. **`secret` is shown once.**                                           |
-| `PATCH /skills/{id}`              | any of `description`, `url`, `method`, `access`, `auth`, `confirm`, `input_schema`, `timeout_ms`, `idempotent`, `enabled`        | `{ skill, advice }`                                                                                    |
-| `DELETE /skills/{id}`             | none                                                                                                                             | `{ id, deleted: true }`                                                                                |
-| `POST /skills/{id}/rotate-secret` | none                                                                                                                             | `{ skill, secret }`. The old secret stops working at once.                                             |
-| `POST /skills/{id}/test`          | `{ arguments }`                                                                                                                  | `{ ok, status, duration_ms, message }`. Sends **one real**, signed call (`mode: "test"` in a webhook). |
+| Route                             | Body                                                                                                                                               | Answer                                                                                                 |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `GET /skills`                     | none; optional query `app_id`                                                                                                                      | `[ skill ]` ordered by `slug`                                                                          |
+| `POST /skills`                    | `slug`, `description`, `url`, `input_schema`; optional `kind`, `method`, `access`, `auth`, `confirm`, `timeout_ms`, `idempotent`, `app_id`, `rule` | `201 { skill, secret, advice }`. **`secret` is shown once.**                                           |
+| `PATCH /skills/{id}`              | any of `description`, `url`, `method`, `access`, `auth`, `confirm`, `input_schema`, `timeout_ms`, `idempotent`, `enabled`, `rule`                  | `{ skill, advice }`                                                                                    |
+| `DELETE /skills/{id}`             | none                                                                                                                                               | `{ id, deleted: true }`                                                                                |
+| `POST /skills/{id}/rotate-secret` | none                                                                                                                                               | `{ skill, secret }`. The old secret stops working at once.                                             |
+| `POST /skills/{id}/test`          | `{ arguments }`                                                                                                                                    | `{ ok, status, duration_ms, message }`. Sends **one real**, signed call (`mode: "test"` in a webhook). |
 
 Creating, changing, rotating and testing need the company to be `approved` (`422` otherwise).
 
 ### The skill object
 
-| Field                      | Type    | Meaning                                                                                                                                                 |
-| -------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`                       | uuid    |                                                                                                                                                         |
-| `slug`                     | string  | `^[a-z][a-z0-9_]{1,63}$`, no `__`. Unique per company, immutable. It is the tool name the model sees.                                                   |
-| `description`              | string  | 10 to 2000 characters. The model reads it to decide when to call the skill. `advice` suggests improvements.                                             |
-| `url`                      | string  | `https` only, at most 2048 characters, no user or password, a public address. Checked again on every call. An http skill may have `{name}` in the path. |
-| `kind`                     | string  | `webhook` (default) or `http`. Immutable.                                                                                                               |
-| `method`                   | string  | `POST` for a webhook. For http: `GET`, `POST` (default), `PUT`, `PATCH`, `DELETE`.                                                                      |
-| `access`                   | string  | `read` or `write`. Default `read` for `GET`, `write` otherwise. Say `read` for a search that uses `POST`.                                               |
-| `auth`                     | string  | `none` (default) or `user_token` (http only): the call carries the person's token.                                                                      |
-| `confirm`                  | boolean | Ask the person before each call. Default **on for a `write`**, off for a `read`. Cannot be off for a write with `user_token`.                           |
-| `input_schema`             | object  | The arguments, in the strict subset below (at most 16 KiB).                                                                                             |
-| `timeout_ms`               | integer | 1000 to 30000. Default 5000.                                                                                                                            |
-| `idempotent`               | boolean | `true` allows one retry after a timeout, a connection failure or a 5xx. Default `false`.                                                                |
-| `enabled`                  | boolean | A disabled skill is never offered to the model.                                                                                                         |
-| `version`                  | integer | Goes up when description, url, method, access, `auth`, `confirm`, schema, timeout or `idempotent` change. Not when only `enabled` changes.              |
-| `created_at`, `updated_at` | string  | ISO-8601.                                                                                                                                               |
+| Field                      | Type           | Meaning                                                                                                                                                 |
+| -------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                       | uuid           |                                                                                                                                                         |
+| `slug`                     | string         | `^[a-z][a-z0-9_]{1,63}$`, no `__`. Unique per company, immutable. It is the tool name the model sees.                                                   |
+| `description`              | string         | 10 to 2000 characters. The model reads it to decide when to call the skill. `advice` suggests improvements.                                             |
+| `url`                      | string         | `https` only, at most 2048 characters, no user or password, a public address. Checked again on every call. An http skill may have `{name}` in the path. |
+| `kind`                     | string         | `webhook` (default) or `http`. Immutable.                                                                                                               |
+| `method`                   | string         | `POST` for a webhook. For http: `GET`, `POST` (default), `PUT`, `PATCH`, `DELETE`.                                                                      |
+| `access`                   | string         | `read` or `write`. Default `read` for `GET`, `write` otherwise. Say `read` for a search that uses `POST`.                                               |
+| `auth`                     | string         | `none` (default) or `user_token` (http only): the call carries the person's token.                                                                      |
+| `confirm`                  | boolean        | Ask the person before each call. Default **on for a `write`**, off for a `read`. Cannot be off for a write with `user_token`.                           |
+| `input_schema`             | object         | The arguments, in the strict subset below (at most 16 KiB).                                                                                             |
+| `timeout_ms`               | integer        | 1000 to 30000. Default 5000.                                                                                                                            |
+| `idempotent`               | boolean        | `true` allows one retry after a timeout, a connection failure or a 5xx. Default `false`.                                                                |
+| `enabled`                  | boolean        | A disabled skill is never offered to the model.                                                                                                         |
+| `app_id`                   | uuid or null   | The app the skill belongs to. Set on creation, never changes. `null` for a skill made before apps existed.                                              |
+| `rule`                     | string or null | The skill's own rule, in your words (up to 1000 characters). An empty string removes it.                                                                |
+| `version`                  | integer        | Goes up when description, url, method, access, `auth`, `confirm`, schema, timeout, `idempotent` or `rule` change. Not when only `enabled` changes.      |
+| `created_at`, `updated_at` | string         | ISO-8601.                                                                                                                                               |
 
 The signing secret is never part of the object, not even sealed. A company may have 50 skills.
 

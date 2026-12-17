@@ -12,12 +12,13 @@ export function createCompanyOfRun(deps: {
     const conversation = await deps.persistence.withTenant(run.tenantId, (r) =>
       r.conversations.get(run.conversationId),
     );
+    const app = conversation?.appId === undefined ? {} : { appId: conversation.appId };
     if (conversation?.userId !== undefined) {
       const companyId = (await deps.store.findUserById(conversation.userId))?.companyId;
-      return companyId === undefined ? undefined : { companyId, viaConsole: true };
+      return companyId === undefined ? undefined : { companyId, viaConsole: true, ...app };
     }
     return (await deps.store.getCompany(run.tenantId)) === undefined
       ? undefined
-      : { companyId: run.tenantId, viaConsole: false };
+      : { companyId: run.tenantId, viaConsole: false, ...app };
   };
 }

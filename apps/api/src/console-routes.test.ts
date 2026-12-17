@@ -930,3 +930,141 @@ describe("the person's credential", () => {
     expect(await stored(w, id)).toBeUndefined();
   });
 });
+
+describe("apps", () => {
+  async function approved() {
+    const w = await setup();
+    const ana = await w.register("Acme", "ana@acme.co");
+    const bob = await w.register("Nubex", "bob@nubex.co");
+    for (const c of [ana, bob]) {
+      await w.call("POST", `/companies/${c.companyId}/approve`, { user: w.rootId });
+    }
+    return { ...w, ana, bob };
+  }
+
+  it("creates, lists, reads and configures an app, in snake_case", async () => {
+    const { call, ana } = await approved();
+    const made = await call("POST", "/apps", { user: ana.userId, body: { name: "Tienda" } });
+    expect(made.status).toBe(201);
+    expect(made.json.data).toMatchObject({
+      name: "Tienda",
+      config: {
+        ai: null,
+        know: null,
+        rules: null,
+        skills: null,
+        rules_set: null,
+        sources: null,
+        layout: null,
+      },
+    });
+    const id = made.json.data.id as string;
+    const config = {
+      ai: "openai",
+      know: true,
+      rules: true,
+      skills: false,
+      rules_set: {
+        only_my_business: true,
+        no_prices: false,
+        handoff: true,
+        hide_personal_data: true,
+        extra: "Habla de usted.",
+      },
+      sources: ["web-1"],
+      layout: { pos: { app: { x: 1, y: 2 } }, lv: 2 },
+    };
+    const changed = await call("PATCH", `/apps/${id}`, {
+      user: ana.userId,
+      body: { name: "Tienda online", config },
+    });
+    expect(changed.status).toBe(200);
+    expect(changed.json.data).toMatchObject({ id, name: "Tienda online", config });
+    expect((await call("GET", `/apps/${id}`, { user: ana.userId })).json.data).toEqual(
+      changed.json.data,
+    );
+    const list = await call("GET", "/apps", { user: ana.userId });
+    expect((list.json.data as { id: string }[]).map((a) => a.id)).toEqual([id]);
+  });
+
+  it("answers 422 naming the field, and 404 for another company's app or an anonymous caller", async () => {
+    const { call, ana, bob, app } = await approved();
+    const made = await call("POST", "/apps", { user: ana.userId, body: { name: "Tienda" } });
+    const id = made.json.data.id as string;
+    const bad = await call("PATCH", `/apps/${id}`, {
+      user: ana.userId,
+      body: { config: { ai: "nope" } },
+    });
+    expect([bad.status, bad.json.error?.code]).toEqual([422, "VALIDATION_FAILED"]);
+    expect((bad.json.error as any).details).toEqual({ fields: ["config.ai"] });
+    expect((await call("POST", "/apps", { user: ana.userId, body: {} })).status).toBe(422);
+    expect((await call("GET", `/apps/${id}`, { user: bob.userId })).status).toBe(404);
+    expect(
+      (await call("PATCH", `/apps/${id}`, { user: bob.userId, body: { name: "Mía" } })).status,
+    ).toBe(404);
+    expect((await call("GET", "/apps", { user: bob.userId })).json.data).toEqual([]);
+    const anonymous = await app.inject({ method: "GET", url: "/api/v1/apps" });
+    expect(anonymous.statusCode).toBe(401);
+  });
+
+  it("creates keys and skills inside an app and lists the skills of one app", async () => {
+    const { call, ana, bob } = await approved();
+    const tienda = (await call("POST", "/apps", { user: ana.userId, body: { name: "Tienda" } }))
+      .json.data.id as string;
+    const ajena = (await call("POST", "/apps", { user: bob.userId, body: { name: "Ajena" } })).json
+      .data.id as string;
+    const key = await call("POST", "/keys", {
+      user: ana.userId,
+      body: { label: "Producción", app_id: tienda },
+    });
+    expect([key.status, key.json.data.key.app_id]).toEqual([201, tienda]);
+    const loose = await call("POST", "/keys", { user: ana.userId, body: { label: "Suelta" } });
+    expect(loose.json.data.key.app_id).toBeNull();
+    expect(
+      (await call("POST", "/keys", { user: ana.userId, body: { label: "x", app_id: ajena } }))
+        .status,
+    ).toBe(404);
+
+    const skill = {
+      slug: "crear_servicio",
+      description:
+        "Crea un servicio. Úsala cuando la persona pida una grúa y dé su dirección. No la uses para consultar.",
+      url: "https://sos.example.com/hooks/crear",
+      input_schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: { address: { type: "string" } },
+        required: ["address"],
+      },
+    };
+    const made = await call("POST", "/skills", {
+      user: ana.userId,
+      body: { ...skill, app_id: tienda, rule: "Pide la dirección completa." },
+    });
+    expect(made.status).toBe(201);
+    expect(made.json.data.skill).toMatchObject({
+      app_id: tienda,
+      rule: "Pide la dirección completa.",
+    });
+    await call("POST", "/skills", { user: ana.userId, body: { ...skill, slug: "suelta" } });
+    const ofTienda = await call("GET", `/skills?app_id=${tienda}`, { user: ana.userId });
+    expect((ofTienda.json.data as { slug: string }[]).map((s) => s.slug)).toEqual([
+      "crear_servicio",
+    ]);
+    expect((await call("GET", "/skills", { user: ana.userId })).json.data).toHaveLength(2);
+    expect((await call("GET", `/skills?app_id=${ajena}`, { user: ana.userId })).status).toBe(404);
+    const edited = await call("PATCH", `/skills/${made.json.data.skill.id}`, {
+      user: ana.userId,
+      body: { rule: "" },
+    });
+    expect(edited.json.data.skill).toMatchObject({ app_id: tienda, rule: null });
+    expect(
+      (
+        await call("POST", "/skills", {
+          user: ana.userId,
+          body: { ...skill, slug: "otra", app_id: ajena },
+        })
+      ).status,
+    ).toBe(404);
+  });
+});

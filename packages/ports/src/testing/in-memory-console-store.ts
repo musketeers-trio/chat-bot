@@ -1,5 +1,6 @@
 import type {
   ApiKeyRecord,
+  AppRecord,
   CompanyRecord,
   ConsoleStore,
   EmbedConfigRecord,
@@ -20,6 +21,7 @@ export class InMemoryConsoleStore implements ConsoleStore {
   private readonly byokSecrets = new Map<string, string>();
   private readonly embedConfigs = new Map<string, EmbedConfigRecord>();
   private readonly keySecrets = new Map<string, string>();
+  private readonly apps = new Map<string, AppRecord>();
 
   private emailTaken(email: string): boolean {
     const wanted = email.toLowerCase();
@@ -86,7 +88,40 @@ export class InMemoryConsoleStore implements ConsoleStore {
   }
 
   saveKey(key: ApiKeyRecord): Promise<void> {
-    this.keys.set(key.id, key);
+    // A key never moves to another app: on an existing key the stored app wins.
+    const current = this.keys.get(key.id);
+    if (current === undefined) {
+      this.keys.set(key.id, key);
+    } else {
+      this.keys.set(key.id, {
+        ...without(key, "appId"),
+        ...(current.appId === undefined ? {} : { appId: current.appId }),
+      });
+    }
+    return Promise.resolve();
+  }
+
+  listApps(companyId: string): Promise<readonly AppRecord[]> {
+    return Promise.resolve(
+      [...this.apps.values()]
+        .filter((a) => a.companyId === companyId)
+        .sort((a, b) => b.createdAt - a.createdAt),
+    );
+  }
+
+  getApp(companyId: string, id: string): Promise<AppRecord | undefined> {
+    const app = this.apps.get(id);
+    return Promise.resolve(app?.companyId === companyId ? app : undefined);
+  }
+
+  saveApp(app: AppRecord): Promise<void> {
+    const current = this.apps.get(app.id);
+    // Like the database: an app of another company with that id is left as it is.
+    if (current !== undefined && current.companyId !== app.companyId) return Promise.resolve();
+    this.apps.set(
+      app.id,
+      current === undefined ? app : { ...current, name: app.name, config: app.config },
+    );
     return Promise.resolve();
   }
 
@@ -173,3 +208,10 @@ export const fakePasswordHasher: PasswordHasher = {
   hash: (plain) => Promise.resolve(`fake$${plain}`),
   verify: (plain, stored) => Promise.resolve(stored === `fake$${plain}`),
 };
+
+/** A copy without one optional field (records are readonly, so the field cannot be deleted in place). */
+function without<T extends object, K extends keyof T>(record: T, field: K): Omit<T, K> {
+  return Object.fromEntries(
+    Object.entries(record).filter(([name]) => name !== String(field)),
+  ) as Omit<T, K>;
+}

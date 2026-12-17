@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type {
   ApiKeyRecord,
+  AppRecord,
   CompanyRecord,
   ConsoleStore,
   EmbedConfigRecord,
@@ -274,6 +275,108 @@ export function consoleStoreContract(
         expect((await store.findEndUserTokenByHash("eu-sha-1"))?.revokedAt).toBe(6_000);
         expect((await store.findEndUserTokenByHash("eu-sha-2"))?.revokedAt).toBeUndefined();
         expect((await store.findEndUserTokenByHash("eu-sha-3"))?.revokedAt).toBeUndefined();
+      });
+    });
+
+    describe("apps", () => {
+      const other = () =>
+        company({
+          id: "00000000-0000-4000-8000-0000000000c2",
+          name: "Other",
+          adminEmail: "o@o.co",
+        });
+      const otherUser = () =>
+        user({
+          id: "00000000-0000-4000-8000-0000000000a2",
+          email: "o@o.co",
+          companyId: "00000000-0000-4000-8000-0000000000c2",
+        });
+      const app = (over: Partial<AppRecord> = {}): AppRecord => ({
+        id: "00000000-0000-4000-8000-0000000000d1",
+        companyId: company().id,
+        name: "Tienda",
+        createdAt: 2_000,
+        config: {},
+        ...over,
+      });
+
+      it("has none until one is saved, lists them newest first and renames on save", async () => {
+        const store = await open();
+        await store.createCompanyAccount(company(), user());
+        expect(await store.listApps(company().id)).toEqual([]);
+        await store.saveApp(app());
+        await store.saveApp(
+          app({ id: "00000000-0000-4000-8000-0000000000d2", name: "Soporte", createdAt: 3_000 }),
+        );
+        const config = {
+          ai: "anthropic",
+          know: true,
+          rules: true,
+          skills: false,
+          rulesSet: {
+            onlyMyBusiness: true,
+            noPrices: false,
+            handoff: true,
+            hidePersonalData: true,
+            extra: "Habla de usted.",
+          },
+          sources: ["web-1", "docs-2"],
+          layout: { pos: { app: { x: 10, y: 20 } }, lv: 2 },
+        } as const;
+        await store.saveApp(app({ name: "Tienda online", config }));
+        expect(await store.listApps(company().id)).toEqual([
+          app({ id: "00000000-0000-4000-8000-0000000000d2", name: "Soporte", createdAt: 3_000 }),
+          app({ name: "Tienda online", config }),
+        ]);
+        expect(await store.getApp(company().id, app().id)).toEqual(
+          app({ name: "Tienda online", config }),
+        );
+        expect(
+          await store.getApp(company().id, "00000000-0000-4000-8000-0000000000df"),
+        ).toBeUndefined();
+      });
+
+      it("finds no app for an id that is not one, instead of failing", async () => {
+        const store = await open();
+        await store.createCompanyAccount(company(), user());
+        expect(await store.getApp(company().id, "not-a-uuid")).toBeUndefined();
+        expect(await store.getApp(company().id, "")).toBeUndefined();
+      });
+
+      it("never shows one company's apps to another", async () => {
+        const store = await open();
+        await store.createCompanyAccount(company(), user());
+        await store.createCompanyAccount(other(), otherUser());
+        await store.saveApp(app());
+        expect(await store.listApps(other().id)).toEqual([]);
+        expect(await store.getApp(other().id, app().id)).toBeUndefined();
+      });
+
+      it("does not let another company overwrite an app with the same id", async () => {
+        const store = await open();
+        await store.createCompanyAccount(company(), user());
+        await store.createCompanyAccount(other(), otherUser());
+        await store.saveApp(app());
+        await store.saveApp(app({ companyId: other().id, name: "Ajena" }));
+        expect(await store.getApp(company().id, app().id)).toEqual(app());
+        expect(await store.getApp(other().id, app().id)).toBeUndefined();
+      });
+
+      it("keeps the app a key belongs to, and a key without one stays without one", async () => {
+        const store = await open();
+        await store.createCompanyAccount(company(), user());
+        await store.saveApp(app());
+        await store.saveKey(key({ appId: app().id }));
+        await store.saveKey(key({ id: "00000000-0000-4000-8000-0000000000b2", keyHash: "sha-2" }));
+        expect(await store.getKey(key().id)).toEqual(key({ appId: app().id }));
+        expect(await store.findKeyByHash("sha-1")).toEqual(key({ appId: app().id }));
+        expect(await store.getKey("00000000-0000-4000-8000-0000000000b2")).toEqual(
+          key({ id: "00000000-0000-4000-8000-0000000000b2", keyHash: "sha-2" }),
+        );
+        // Revoking a key keeps its app (a key never moves to another app).
+        await store.saveKey(key({ appId: app().id, revokedAt: 5_000 }));
+        expect(await store.getKey(key().id)).toEqual(key({ appId: app().id, revokedAt: 5_000 }));
+        expect(await store.getApp(company().id, app().id)).toEqual(app());
       });
     });
 

@@ -1,5 +1,7 @@
 import type {
   ApiKeyRecord,
+  AppConfig,
+  AppRecord,
   ByokSummary,
   CompanyRecord,
   ConsoleStore,
@@ -91,9 +93,10 @@ interface KeyRow {
   revoked_ms: string | null;
   api_enabled: boolean;
   mcp_enabled: boolean;
+  app_id: string | null;
 }
 
-const KEY_COLUMNS = `id, company_id, label, prefix, last4, key_hash, created_by, api_enabled, mcp_enabled,
+const KEY_COLUMNS = `id, company_id, label, prefix, last4, key_hash, created_by, api_enabled, mcp_enabled, app_id,
   ${MS("created_at")} AS created_ms, ${MS("revoked_at")} AS revoked_ms`;
 
 const toKey = (r: KeyRow): ApiKeyRecord => ({
@@ -109,6 +112,27 @@ const toKey = (r: KeyRow): ApiKeyRecord => ({
   // Only what differs from the defaults (API on, MCP off), so a saved key reads back as written.
   ...(r.api_enabled ? {} : { apiEnabled: false }),
   ...(r.mcp_enabled ? { mcpEnabled: true } : {}),
+  ...(r.app_id === null ? {} : { appId: r.app_id }),
+});
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+interface AppRow {
+  id: string;
+  company_id: string;
+  name: string;
+  config: AppConfig;
+  created_ms: string;
+}
+
+const APP_COLUMNS = `id, company_id, name, config, ${MS("created_at")} AS created_ms`;
+
+const toApp = (r: AppRow): AppRecord => ({
+  id: r.id,
+  companyId: r.company_id,
+  name: r.name,
+  createdAt: Number(r.created_ms),
+  config: r.config,
 });
 
 interface EndUserTokenRow {
@@ -292,8 +316,8 @@ export class PostgresConsoleStore implements ConsoleStore {
   async saveKey(k: ApiKeyRecord): Promise<void> {
     await this.pool.query(
       `INSERT INTO api_keys (id, company_id, label, prefix, last4, key_hash, created_by, created_at, revoked_at,
-                             api_enabled, mcp_enabled)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, ${TS("$8")}, ${TS("$9")}, $10, $11)
+                             api_enabled, mcp_enabled, app_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, ${TS("$8")}, ${TS("$9")}, $10, $11, $12)
        ON CONFLICT (id) DO UPDATE SET label = EXCLUDED.label, revoked_at = EXCLUDED.revoked_at,
          api_enabled = EXCLUDED.api_enabled, mcp_enabled = EXCLUDED.mcp_enabled`,
       [
@@ -308,7 +332,35 @@ export class PostgresConsoleStore implements ConsoleStore {
         k.revokedAt ?? null,
         k.apiEnabled ?? true,
         k.mcpEnabled ?? false,
+        k.appId ?? null,
       ],
+    );
+  }
+
+  async listApps(companyId: string): Promise<readonly AppRecord[]> {
+    const { rows } = await this.pool.query<AppRow>(
+      `SELECT ${APP_COLUMNS} FROM apps WHERE company_id = $1 ORDER BY created_at DESC, id`,
+      [companyId],
+    );
+    return rows.map(toApp);
+  }
+
+  async getApp(companyId: string, id: string): Promise<AppRecord | undefined> {
+    // An id that is not a uuid names no app (the column would reject it with an error).
+    if (!UUID.test(id)) return undefined;
+    const { rows } = await this.pool.query<AppRow>(
+      `SELECT ${APP_COLUMNS} FROM apps WHERE company_id = $1 AND id = $2`,
+      [companyId, id],
+    );
+    return rows[0] === undefined ? undefined : toApp(rows[0]);
+  }
+
+  async saveApp(a: AppRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO apps (id, company_id, name, created_at, config) VALUES ($1, $2, $3, ${TS("$4")}, $5)
+       ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, config = EXCLUDED.config
+         WHERE apps.company_id = EXCLUDED.company_id`,
+      [a.id, a.companyId, a.name, a.createdAt, JSON.stringify(a.config)],
     );
   }
 

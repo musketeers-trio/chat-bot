@@ -65,6 +65,8 @@ async function setup(opts: {
   byok?: CompanyRecord["byok"];
   sealedKey?: string;
   secrets?: boolean;
+  /** The provider the thread's app chose (`null`: none). Absent: the thread has no app. */
+  appAi?: "google" | "openai" | null;
 }) {
   const store = new InMemoryConsoleStore();
   await store.createCompanyAccount(company({ byok: opts.byok ?? null }), {
@@ -77,9 +79,24 @@ async function setup(opts: {
   });
   if (opts.sealedKey !== undefined)
     await store.saveByokSecret(COMPANY, box.seal(opts.sealedKey, COMPANY));
+  const APP = "00000000-0000-4000-8000-0000000000d1";
+  if (opts.appAi !== undefined)
+    await store.saveApp({
+      id: APP,
+      companyId: COMPANY,
+      name: "Tienda",
+      createdAt: 1,
+      config: { ai: opts.appAi },
+    });
   const companyOf: CompanyOfRun = () =>
     Promise.resolve(
-      opts.who === "none" ? undefined : { companyId: COMPANY, viaConsole: opts.who === "console" },
+      opts.who === "none"
+        ? undefined
+        : {
+            companyId: COMPANY,
+            viaConsole: opts.who === "console",
+            ...(opts.appAi === undefined ? {} : { appId: APP }),
+          },
     );
   const resolve = createByokResolver({
     store,
@@ -98,6 +115,35 @@ const google = {
 };
 
 describe("createByokResolver", () => {
+  it("in a thread of an app, uses the company's key when the app chose that provider or none", async () => {
+    for (const appAi of ["google", null] as const) {
+      const { resolve, run } = await setup({
+        who: "api",
+        byok: google,
+        sealedKey: "AIza-company-key",
+        appAi,
+      });
+      const r = await resolve(run);
+      expect(r.ok && [r.value.llm.id, r.value.model]).toEqual(["gemini", "gemini-3-flash"]);
+    }
+  });
+
+  it("refuses, naming both, when the app chose a provider the company has not connected", async () => {
+    for (const who of ["api", "console"] as const) {
+      const { resolve, run } = await setup({
+        who,
+        byok: google,
+        sealedKey: "AIza-company-key",
+        appAi: "openai",
+      });
+      const r = await resolve(run);
+      expect(!r.ok && [r.error.code, r.error.message]).toEqual([
+        "LLM_NOT_CONFIGURED",
+        "This app uses openai, but the company's connected provider is google. Connect openai or choose google for the app.",
+      ]);
+    }
+  });
+
   it("uses the company's own Google key and model for a thread opened with its API key", async () => {
     const { resolve, run } = await setup({
       who: "api",

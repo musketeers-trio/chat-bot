@@ -31,6 +31,8 @@ export interface StartConversationCommand {
   readonly endUserId?: EndUserId;
   /** The credential of the person who is talking, for skills that act as them. */
   readonly endUserToken?: EndUserTokenInput;
+  /** The company's app the thread is for (its AI and skills). */
+  readonly appId?: string;
 }
 
 export async function startConversation(
@@ -45,6 +47,7 @@ export async function startConversation(
     createdAt: deps.clock.now(),
     ...(command.userId === undefined ? {} : { userId: command.userId }),
     ...(command.endUserId === undefined ? {} : { endUserId: command.endUserId }),
+    ...(command.appId === undefined ? {} : { appId: command.appId }),
   };
   const credential =
     command.endUserToken === undefined

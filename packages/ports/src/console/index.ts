@@ -1,7 +1,7 @@
 // Accounts and console data: users, companies, platform API keys, the activity log and each
 // user's settings. These are platform-level records, not tenant rows (no tenant_id, no RLS).
 
-import type { Run } from "@chatbot/domain";
+import type { JsonObject, Run } from "@chatbot/domain";
 
 import type { ProviderName } from "./providers";
 
@@ -85,6 +85,39 @@ export interface ApiKeyRecord {
    * Needs a sealed copy of the secret (see `getKeySecret`). Absent means off.
    */
   readonly mcpEnabled?: boolean;
+  /** The app the key belongs to. Never changes. Absent only for keys made before apps existed. */
+  readonly appId?: string;
+}
+
+/**
+ * One of the company's own apps connected to the platform. It has its own keys and skills;
+ * apps of a company never share skills. Platform-level like `api_keys`: keyed by company.
+ */
+export interface AppRecord {
+  readonly id: string;
+  readonly companyId: string;
+  readonly name: string;
+  readonly createdAt: number;
+  readonly config: AppConfig;
+}
+
+/**
+ * What the company set up for one app in the console. Anything missing follows what the company
+ * already has (its provider, its rules, all its knowledge sources).
+ */
+export interface AppConfig {
+  /** The provider that answers for this app, with the company's own key. `null`: none chosen. */
+  readonly ai?: ProviderName | null;
+  /** Whether the app uses each piece. */
+  readonly know?: boolean;
+  readonly rules?: boolean;
+  readonly skills?: boolean;
+  /** This app's own rules. */
+  readonly rulesSet?: Rules;
+  /** Ids of the knowledge sources this app uses. */
+  readonly sources?: readonly string[];
+  /** Where the person placed the nodes on the canvas. Opaque to the platform. */
+  readonly layout?: JsonObject;
 }
 
 /** What the company says about a person. Only the company's signed backend call sets it. */
@@ -166,6 +199,7 @@ export interface ConsoleStore {
 
   listKeys(companyId?: string): Promise<readonly ApiKeyRecord[]>;
   getKey(id: string): Promise<ApiKeyRecord | undefined>;
+  /** Upsert. On an existing key the app stays as it was: a key never moves to another app. */
   saveKey(key: ApiKeyRecord): Promise<void>;
   /** Lookup by the hash of a presented secret. Revoked keys are returned too. */
   findKeyByHash(keyHash: string): Promise<ApiKeyRecord | undefined>;
@@ -176,6 +210,13 @@ export interface ConsoleStore {
   getKeySecret(keyId: string): Promise<string | undefined>;
   /** Pass `null` to remove it. */
   saveKeySecret(keyId: string, sealed: string | null): Promise<void>;
+
+  /** The company's apps, newest first. */
+  listApps(companyId: string): Promise<readonly AppRecord[]>;
+  /** `undefined` for an app of another company. */
+  getApp(companyId: string, id: string): Promise<AppRecord | undefined>;
+  /** Upsert. On an existing app only the name and the configuration change. */
+  saveApp(app: AppRecord): Promise<void>;
 
   saveEndUserToken(token: EndUserTokenRecord): Promise<void>;
   /** Lookup by the hash of a presented secret. Expired and revoked tokens are returned too. */
@@ -245,8 +286,13 @@ export interface SecretBox {
  * company (`viaConsole`). A thread opened with a company API key lives in a tenant that *is* the
  * company. A thread with neither (the original MVP chat) belongs to no company.
  */
-export type CompanyOfRun = (
-  run: Run,
-) => Promise<{ readonly companyId: string; readonly viaConsole: boolean } | undefined>;
+export type CompanyOfRun = (run: Run) => Promise<RunOwner | undefined>;
+
+export interface RunOwner {
+  readonly companyId: string;
+  readonly viaConsole: boolean;
+  /** The company's app the thread was opened for. Absent: what the company has as a whole. */
+  readonly appId?: string;
+}
 
 export * from "./providers";

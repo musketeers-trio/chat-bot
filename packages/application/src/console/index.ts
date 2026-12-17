@@ -1,5 +1,6 @@
 export * from "./accounts";
 export * from "./activity";
+export * from "./apps";
 export * from "./companies";
 export * from "./embed-config";
 export * from "./end-user-tokens";

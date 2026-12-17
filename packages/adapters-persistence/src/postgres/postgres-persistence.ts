@@ -154,10 +154,11 @@ interface ConversationRow {
   user_id: string | null;
   title: string | null;
   end_user_id: string | null;
+  app_id: string | null;
   created_ms: string;
 }
 
-const CONVERSATION_COLUMNS = `id, bot_version_id, status, user_id, title, end_user_id, ${MS("created_at")} AS created_ms`;
+const CONVERSATION_COLUMNS = `id, bot_version_id, status, user_id, title, end_user_id, app_id, ${MS("created_at")} AS created_ms`;
 
 const toConversation = (tenantId: TenantId, row: ConversationRow): Conversation => ({
   id: asConversationId(row.id),
@@ -168,6 +169,7 @@ const toConversation = (tenantId: TenantId, row: ConversationRow): Conversation 
   ...(row.user_id === null ? {} : { userId: row.user_id }),
   ...(row.title === null ? {} : { title: row.title }),
   ...(row.end_user_id === null ? {} : { endUserId: asEndUserId(row.end_user_id) }),
+  ...(row.app_id === null ? {} : { appId: row.app_id }),
 });
 
 /**
@@ -194,7 +196,7 @@ function repositoriesFor(tenantId: TenantId, sql: SqlClient): TenantRepositories
   /** The threads one owner has, most recently active first. `column` is one of two fixed names. */
   const listSummaries = async (column: "user_id" | "end_user_id", owner: string) => {
     const { rows } = await sql.query<ConversationRow & { updated_ms: string }>(
-      `SELECT c.id, c.bot_version_id, c.status, c.user_id, c.title, c.end_user_id,
+      `SELECT c.id, c.bot_version_id, c.status, c.user_id, c.title, c.end_user_id, c.app_id,
               ${MS("c.created_at")} AS created_ms,
               ${MS("COALESCE(MAX(i.created_at), c.created_at)")} AS updated_ms
          FROM conversations c
@@ -212,8 +214,8 @@ function repositoriesFor(tenantId: TenantId, sql: SqlClient): TenantRepositories
   const conversations: ConversationRepository = {
     create: async (c: Conversation) => {
       await sql.query(
-        `INSERT INTO conversations (tenant_id, id, bot_version_id, status, created_at, user_id, title, end_user_id)
-         VALUES ($1, $2, $3, $4, ${TS("$5")}, $6, $7, $8)`,
+        `INSERT INTO conversations (tenant_id, id, bot_version_id, status, created_at, user_id, title, end_user_id, app_id)
+         VALUES ($1, $2, $3, $4, ${TS("$5")}, $6, $7, $8, $9)`,
         [
           tenantId,
           c.id,
@@ -223,6 +225,7 @@ function repositoriesFor(tenantId: TenantId, sql: SqlClient): TenantRepositories
           c.userId ?? null,
           c.title ?? null,
           c.endUserId ?? null,
+          c.appId ?? null,
         ],
       );
     },

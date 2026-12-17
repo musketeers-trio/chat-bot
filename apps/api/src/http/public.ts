@@ -2,6 +2,7 @@ import type { ActivityLine, EmbedAppearance } from "@chatbot/application";
 import type { Item, Run, RunEvent } from "@chatbot/domain";
 import type {
   ApiKeyRecord,
+  AppRecord,
   CompanyRecord,
   EmbedConfigRecord,
   LogRecord,
@@ -162,7 +163,37 @@ export const toPublicKey = (k: ApiKeyRecord, mcpReady?: boolean) => ({
   api_enabled: k.apiEnabled ?? true,
   mcp_enabled: k.mcpEnabled ?? false,
   mcp_ready: mcpReady ?? false,
+  /** The app the key belongs to; `null` for a key made before apps existed. */
+  app_id: k.appId ?? null,
 });
+
+/** One of the company's apps and what it set up for it. Absent settings are `null`. */
+export const toPublicApp = (a: AppRecord) => {
+  const c = a.config;
+  return {
+    id: a.id,
+    name: a.name,
+    created_at: iso(a.createdAt),
+    config: {
+      ai: c.ai ?? null,
+      know: c.know ?? null,
+      rules: c.rules ?? null,
+      skills: c.skills ?? null,
+      rules_set:
+        c.rulesSet === undefined
+          ? null
+          : {
+              only_my_business: c.rulesSet.onlyMyBusiness,
+              no_prices: c.rulesSet.noPrices,
+              handoff: c.rulesSet.handoff,
+              hide_personal_data: c.rulesSet.hidePersonalData,
+              extra: c.rulesSet.extra,
+            },
+      sources: c.sources ?? null,
+      layout: c.layout ?? null,
+    },
+  };
+};
 
 /** What a company's embedded chat is configured with. */
 export const toPublicEmbedConfig = (c: EmbedConfigRecord) => ({
@@ -220,6 +251,10 @@ export const toPublicSkill = (k: SkillRecord) => ({
   version: k.version,
   /** Where an `mcp` skill comes from; `null` for the others. */
   mcp: k.mcp === undefined ? null : { server_id: k.mcp.serverId, tool: k.mcp.tool },
+  /** The app the skill belongs to; `null` for a skill made before apps existed. */
+  app_id: k.appId ?? null,
+  /** The skill's own rule; `null` for none. */
+  rule: k.rule ?? null,
   created_at: iso(k.createdAt),
   updated_at: iso(k.updatedAt),
 });

@@ -6,7 +6,9 @@ import {
   argumentProblems,
   ok,
   strictSchemaProblems,
+  type DomainError,
   type JsonObject,
+  type Result,
 } from "@chatbot/domain";
 import type {
   SecretBox,
@@ -18,12 +20,14 @@ import type {
   SkillMethod,
 } from "@chatbot/ports";
 
+import { appOf } from "./apps";
 import { invalid, notFound, ownCompany } from "./guards";
 import type { Actor, ConsoleDeps, Outcome } from "./types";
 
 export type { SkillDeps } from "./types";
 
 const MAX_SKILLS = 50;
+const MAX_RULE = 1_000;
 const MAX_DESCRIPTION = 2_000;
 const MAX_SCHEMA_BYTES = 16_384;
 const MAX_URL = 2_048;
@@ -47,9 +51,15 @@ export interface SkillInput {
   readonly inputSchema: unknown;
   readonly timeoutMs?: number;
   readonly idempotent?: boolean;
+  /** The app the skill belongs to (never changes afterwards). */
+  readonly appId?: string;
+  /** The skill's own rule, in the company's words. Empty for none. */
+  readonly rule?: string;
 }
 
 export interface SkillChanges {
+  /** The skill's own rule. Empty removes it. */
+  readonly rule?: string;
   readonly description?: string;
   readonly url?: string;
   readonly method?: string;
@@ -285,11 +295,32 @@ function checkFields(
   return undefined;
 }
 
-export async function listSkills(deps: ConsoleDeps, actor: Actor): Outcome<readonly SkillRecord[]> {
+/** By slug. With `appId`, only that app's skills (404 for an app of another company). */
+export async function listSkills(
+  deps: ConsoleDeps,
+  actor: Actor,
+  appId?: string,
+): Outcome<readonly SkillRecord[]> {
   if (deps.skills === undefined) return unavailable();
   const company = await ownCompany(deps.store, actor);
   if (!company.ok) return company;
-  return ok(await deps.skills.registry.list(company.value.id));
+  const all = await deps.skills.registry.list(company.value.id);
+  if (appId === undefined) return ok(all);
+  const app = await appOf(deps, company.value.id, appId);
+  if (!app.ok) return app;
+  return ok(all.filter((s) => s.appId === appId));
+}
+
+/** The record without its rule (records are readonly, so the field cannot be deleted in place). */
+const withoutRule = (skill: SkillRecord): SkillRecord =>
+  Object.fromEntries(Object.entries(skill).filter(([name]) => name !== "rule")) as SkillRecord;
+
+/** Trimmed; `undefined` when empty, so an empty rule is no rule. */
+function ruleOf(raw: string | undefined): Result<string | undefined, DomainError> {
+  if (raw === undefined) return ok(undefined);
+  const rule = raw.trim();
+  if (rule.length > MAX_RULE) return err(invalid("The rule is too long", "rule"));
+  return ok(rule === "" ? undefined : rule);
 }
 
 export async function createSkill(
@@ -350,6 +381,13 @@ export async function createSkill(
     return err(invalid(`A company can have at most ${String(MAX_SKILLS)} skills`, "slug"));
   }
 
+  const rule = ruleOf(input.rule);
+  if (!rule.ok) return rule;
+  if (input.appId !== undefined) {
+    const app = await appOf(deps, ctx.value.company.id, input.appId);
+    if (!app.ok) return app;
+  }
+
   const id = deps.ids.next();
   const secret = secretGenerator.generate();
   const now = deps.clock.now();
@@ -370,6 +408,8 @@ export async function createSkill(
     enabled: true,
     version: 1,
     sealedSecret: ctx.value.secrets.seal(secret, id),
+    ...(input.appId === undefined ? {} : { appId: input.appId }),
+    ...(rule.value === undefined ? {} : { rule: rule.value }),
     createdAt: now,
     updatedAt: now,
   };
@@ -414,6 +454,8 @@ export async function updateSkill(
     ctx.value.skills.allowLocalUrls === true,
   );
   if (problem !== undefined) return err(problem);
+  const rule = ruleOf(changes.rule);
+  if (!rule.ok) return rule;
 
   const description = changes.description?.trim() ?? current.description;
   const url = changes.url?.trim() ?? current.url;
@@ -437,7 +479,9 @@ export async function updateSkill(
   });
   if (shape !== undefined) return err(shape);
   // What the assistant sees or calls changed: a new version. Switching it on or off does not.
+  const keptRule = changes.rule === undefined ? current.rule : rule.value;
   const behaviourChanged =
+    keptRule !== current.rule ||
     description !== current.description ||
     url !== current.url ||
     method !== current.method ||
@@ -448,7 +492,8 @@ export async function updateSkill(
     timeoutMs !== current.timeoutMs ||
     idempotent !== current.idempotent;
   const next: SkillRecord = {
-    ...current,
+    ...withoutRule(current),
+    ...(keptRule === undefined ? {} : { rule: keptRule }),
     description,
     url,
     inputSchema,

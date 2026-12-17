@@ -171,6 +171,28 @@ export function skillRegistryContract(
       expect(await registry.get(A, skill().id)).toEqual(next);
     });
 
+    it("keeps the app and the rule of a skill; an edit changes the rule, never the app", async () => {
+      const registry = await open();
+      const APP = "00000000-0000-4000-8000-0000000000d1";
+      await harness?.store.saveApp({
+        id: APP,
+        companyId: A,
+        name: "Tienda",
+        createdAt: 1,
+        config: {},
+      });
+      const withRule = skill({ appId: APP, rule: "Solo para clientes con pedido abierto." });
+      await registry.insert(withRule);
+      expect(await registry.get(A, skill().id)).toEqual(withRule);
+      expect(await registry.list(A)).toEqual([withRule]);
+      await registry.update(skill({ rule: "Pide el número de pedido antes.", version: 2 }));
+      expect(await registry.get(A, skill().id)).toEqual(
+        skill({ appId: APP, rule: "Pide el número de pedido antes.", version: 2 }),
+      );
+      await registry.update(skill({ appId: APP, version: 3 }));
+      expect(await registry.get(A, skill().id)).toEqual(skill({ appId: APP, version: 3 }));
+    });
+
     it("deletes a skill and leaves the others", async () => {
       const registry = await open();
       await registry.insert(skill());

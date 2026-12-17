@@ -85,6 +85,16 @@ export interface SkillRecord {
   readonly sealedSecret: string;
   /** Only for an `mcp` skill: the server it came from and the tool's own name on that server. */
   readonly mcp?: McpToolRef;
+  /**
+   * The one app the skill belongs to; apps never share skills. Set on insert and never changed by
+   * an update. Absent only for skills made before apps existed.
+   */
+  readonly appId?: string;
+  /**
+   * The skill's own rule, in the company's words (for example "ask for the order number first").
+   * Absent means none. `confirm` and `access` hold the rest of the skill's rule.
+   */
+  readonly rule?: string;
   readonly createdAt: number;
   readonly updatedAt: number;
 }

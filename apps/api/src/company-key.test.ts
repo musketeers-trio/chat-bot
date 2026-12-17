@@ -4,6 +4,7 @@ import { FakeLlmProvider, createByokResolver, scripts } from "@chatbot/adapters-
 import { createCompanyOfRun } from "@chatbot/adapters-persistence";
 import {
   approveCompany,
+  createApp,
   createKey,
   createSuperUser,
   executeRun,
@@ -157,7 +158,7 @@ async function setup() {
   };
   const execute = (tenant: string, runId: string) =>
     executeRun(engine, { tenantId: asTenantId(tenant), runId: asRunId(runId) });
-  return { call, company, store, consoleDeps, rootActor, execute };
+  return { call, company, store, consoleDeps, rootActor, execute, persistence };
 }
 
 describe("a company's API key", () => {
@@ -301,5 +302,95 @@ describe("which AI provider answers", () => {
       await call(API_KEY, "GET", `/conversations/${id}/messages`, { user: acme.userId })
     ).json.data as { role: string }[];
     expect(messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+  });
+});
+
+describe("keys of an app", () => {
+  async function twoApps() {
+    const w = await setup();
+    const acme = await w.company("Acme", "ana@acme.co");
+    const ana: Actor = { userId: acme.userId, role: "company", companyId: acme.companyId };
+    const keyIn = async (name: string) => {
+      const app = await createApp(w.consoleDeps, ana, { name });
+      if (!app.ok) throw new Error("setup failed");
+      const key = await createKey(w.consoleDeps, ana, {
+        companyId: acme.companyId,
+        label: name,
+        appId: app.value.id,
+      });
+      if (!key.ok) throw new Error("setup failed");
+      return { appId: app.value.id, secret: key.value.secret };
+    };
+    return { ...w, acme, tienda: await keyIn("Tienda"), soporte: await keyIn("Soporte") };
+  }
+  const conversationOf = async (
+    w: Awaited<ReturnType<typeof twoApps>>,
+    tenant: string,
+    id: string,
+  ) => w.persistence.withTenant(asTenantId(tenant), (r) => r.conversations.get(id as never));
+
+  it("opens the thread for the key's app; a key without an app opens one for the whole company", async () => {
+    const w = await twoApps();
+    const made = await w.call(w.tienda.secret, "POST", "/conversations");
+    expect(made.status).toBe(201);
+    expect((await conversationOf(w, w.acme.companyId, made.json.data.id as string))?.appId).toBe(
+      w.tienda.appId,
+    );
+    // The body cannot name another app for a key.
+    const named = await w.call(w.tienda.secret, "POST", "/conversations", {
+      body: { app_id: w.soporte.appId },
+    });
+    expect((await conversationOf(w, w.acme.companyId, named.json.data.id as string))?.appId).toBe(
+      w.tienda.appId,
+    );
+    const loose = await w.call(w.acme.secret, "POST", "/conversations");
+    expect(
+      await conversationOf(w, w.acme.companyId, loose.json.data.id as string),
+    ).not.toHaveProperty("appId");
+  });
+
+  it("keeps each app's threads from the keys of the other apps of the same company", async () => {
+    const w = await twoApps();
+    const id = (await w.call(w.tienda.secret, "POST", "/conversations")).json.data.id as string;
+    const send = (secret: string) =>
+      w.call(secret, "POST", `/conversations/${id}/messages`, { body: { text: "hola" } });
+    expect((await send(w.soporte.secret)).status).toBe(404);
+    expect((await send(w.acme.secret)).status).toBe(404);
+    expect((await w.call(w.soporte.secret, "GET", `/conversations/${id}/messages`)).status).toBe(
+      404,
+    );
+    expect((await send(w.tienda.secret)).status).toBe(202);
+  });
+
+  it("answers 404, not 500, to an app_id that is not an app id", async () => {
+    const w = await twoApps();
+    for (const appId of ["abc", 7, {}, ""]) {
+      const r = await w.call(API_KEY, "POST", "/conversations", {
+        user: w.acme.userId,
+        body: { app_id: appId },
+      });
+      expect([appId, r.status]).toEqual([appId, 404]);
+    }
+  });
+
+  it("lets a console user open a thread for one of the company's apps, never another company's", async () => {
+    const w = await twoApps();
+    const made = await w.call(API_KEY, "POST", "/conversations", {
+      user: w.acme.userId,
+      body: { app_id: w.tienda.appId },
+    });
+    expect(made.status).toBe(201);
+    expect((await conversationOf(w, MVP_TENANT, made.json.data.id as string))?.appId).toBe(
+      w.tienda.appId,
+    );
+    const nubex = await w.company("Nubex", "leo@nubex.io");
+    const leo: Actor = { userId: nubex.userId, role: "company", companyId: nubex.companyId };
+    const foreign = await createApp(w.consoleDeps, leo, { name: "Ajena" });
+    if (!foreign.ok) throw new Error("setup failed");
+    const refused = await w.call(API_KEY, "POST", "/conversations", {
+      user: w.acme.userId,
+      body: { app_id: foreign.value.id },
+    });
+    expect(refused.status).toBe(404);
   });
 });

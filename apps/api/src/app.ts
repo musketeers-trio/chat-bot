@@ -64,6 +64,8 @@ declare module "fastify" {
     audience: "tenant" | "end_user";
     /** The company's own id for the person, for an end-user token; empty otherwise. */
     endUserId: string;
+    /** The app of the company key that made the call; empty for a key without one and the rest. */
+    appId: string;
   }
 }
 
@@ -184,6 +186,7 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
   app.decorateRequest("companyId", "");
   app.decorateRequest("audience", "tenant");
   app.decorateRequest("endUserId", "");
+  app.decorateRequest("appId", "");
 
   /**
    * Who is calling. The console's server sends the shared key (and names the person with
@@ -198,6 +201,7 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
         companyId: string;
         audience: "tenant" | "end_user";
         endUserId: string;
+        appId?: string;
       }
     | undefined
   > => {
@@ -235,6 +239,7 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
       companyId: company.id,
       audience: "tenant",
       endUserId: "",
+      ...(key.appId === undefined ? {} : { appId: key.appId }),
     };
   };
 
@@ -287,6 +292,7 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
     request.companyId = who.companyId;
     request.audience = who.audience;
     request.endUserId = who.endUserId;
+    request.appId = who.appId ?? "";
 
     if (who.audience === "end_user") {
       if (
@@ -389,7 +395,32 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
     if (conversation.userId !== undefined && conversation.userId !== caller) {
       throw notFound("Conversation");
     }
+    // A company key reaches only the threads of its own app (a key without an app, those without one).
+    if (request.companyId !== "" && (conversation.appId ?? "") !== request.appId) {
+      throw notFound("Conversation");
+    }
     return conversation;
+  };
+
+  /**
+   * The app a new thread is for. A company key fixes it (its own app); nothing in the body can name
+   * another. A console user may name one of their company's apps (404 for any other).
+   */
+  const appOfNewThread = async (
+    request: FastifyRequest,
+    userId: string | undefined,
+  ): Promise<string | undefined> => {
+    if (request.audience === "end_user") return undefined;
+    if (request.companyId !== "") return request.appId === "" ? undefined : request.appId;
+    const named = (request.body as { app_id?: unknown } | undefined)?.app_id;
+    if (named === undefined || userId === undefined || deps.console === undefined) return undefined;
+    const companyId = (await deps.console.store.findUserById(userId))?.companyId;
+    const app =
+      typeof named === "string" && UUID.test(named) && companyId !== undefined
+        ? await deps.console.store.getApp(companyId, named)
+        : undefined;
+    if (app === undefined) throw notFound("App");
+    return app.id;
   };
 
   /** Same rule for a run, through the thread it belongs to. */
@@ -451,10 +482,12 @@ export function buildApp(deps: ApiDeps): FastifyInstance {
     const endUserId = viaToken ? asEndUserId(request.endUserId) : endUserIdOf(request.body);
     const endUser = viaToken ? undefined : endUserTokenOf(request.body, endUserId !== undefined);
     const userId = await callerOf(request);
+    const appId = await appOfNewThread(request, userId);
     const conversation = unwrap(
       await startConversation(withSecrets, {
         tenantId: request.tenantId,
         botVersionId: config.botVersionId,
+        ...(appId === undefined ? {} : { appId }),
         ...(endUserId === undefined ? {} : { endUserId }),
         ...(endUser === undefined ? {} : { endUserToken: endUser }),
         ...(userId === undefined ? {} : { userId }),

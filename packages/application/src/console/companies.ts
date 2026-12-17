@@ -17,6 +17,7 @@ import type {
   SkillSource,
 } from "@chatbot/ports";
 
+import { appOf } from "./apps";
 import { invalid, notFound, ownCompany, reachableCompany, requireSuper } from "./guards";
 import { relinkKeyServers } from "./mcp-servers";
 import { isKnownProvider, providerCatalog } from "./providers";
@@ -359,12 +360,16 @@ export async function listKeys(
 export async function createKey(
   deps: ConsoleDeps,
   actor: Actor,
-  input: { readonly companyId: string; readonly label: string },
+  input: { readonly companyId: string; readonly label: string; readonly appId?: string },
 ): Outcome<{ readonly key: ApiKeyRecord; readonly secret: string }> {
   const company = await reachableCompany(deps.store, actor, input.companyId);
   if (!company.ok) return company;
   if (company.value.status !== "approved")
     return err(invalid("The company is not active", "company"));
+  if (input.appId !== undefined) {
+    const app = await appOf(deps, company.value.id, input.appId);
+    if (!app.ok) return app;
+  }
   const label = input.label.trim() || "Sin nombre";
   if (label.length > MAX_LABEL) return err(invalid("The label is too long", "label"));
   const minted = deps.minter.mint();
@@ -379,6 +384,7 @@ export async function createKey(
     createdBy: actor.role,
     apiEnabled: true,
     mcpEnabled: false,
+    ...(input.appId === undefined ? {} : { appId: input.appId }),
   };
   await deps.store.saveKey(key);
   // A sealed copy, so the same key can later be sent to the company's MCP servers.

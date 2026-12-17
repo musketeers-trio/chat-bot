@@ -58,6 +58,8 @@ export class HttpSkillExecutor implements SkillExecutor {
         ? undefined
         : await this.deps.registry.findBySlug(owner.companyId, call.skill);
     if (skill?.enabled !== true) return unknownSkill(call.skill);
+    // In a thread opened for one app, the skills of the company's other apps do not exist.
+    if (owner?.appId !== undefined && skill.appId !== owner.appId) return unknownSkill(call.skill);
 
     const problems = argumentProblems(skill.inputSchema, call.arguments);
     if (problems.length > 0) {

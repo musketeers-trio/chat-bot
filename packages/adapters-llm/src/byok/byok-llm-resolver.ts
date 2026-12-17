@@ -32,7 +32,8 @@ const SUPPORTED = new Set(["google"]);
  * Picks the model provider for a run from the company's own key (BYOK).
  *
  * `companyOf` says whose run it is. No company means the original MVP chat, which uses the
- * platform provider.
+ * platform provider. In a thread opened for one app, the app's chosen provider must be the one the
+ * company connected.
  */
 export function createByokResolver(deps: ByokResolverDeps): RunLlmResolver {
   return async (run: Run) => {
@@ -52,6 +53,18 @@ export function createByokResolver(deps: ByokResolverDeps): RunLlmResolver {
           byok === null
             ? "Connect your AI provider in the console before calling the API"
             : "Your provider key is not stored: enter it again in the console",
+        ),
+      );
+    }
+    // A thread opened for one app answers with the provider that app chose. The key is still the
+    // company's own (one per company): an app that chose another provider has none to use.
+    const app =
+      owner.appId === undefined ? undefined : await deps.store.getApp(companyId, owner.appId);
+    const chosen = app?.config.ai ?? null;
+    if (chosen !== null && chosen !== byok.provider) {
+      return err(
+        notConfigured(
+          `This app uses ${chosen}, but the company's connected provider is ${byok.provider}. Connect ${chosen} or choose ${byok.provider} for the app.`,
         ),
       );
     }

@@ -100,7 +100,11 @@ export function createStandalone(deps: StandaloneDeps): StandaloneRuntime {
               ? {}
               : { mcpServers: deps.console.skills.mcpServers }),
           }),
-          resolveTools: createRunTools({ companyOf, registry: deps.console.skills.registry }),
+          resolveTools: createRunTools({
+            companyOf,
+            registry: deps.console.skills.registry,
+            apps: deps.console.store,
+          }),
         };
   const activity =
     deps.activityLog === undefined

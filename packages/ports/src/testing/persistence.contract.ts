@@ -83,6 +83,27 @@ export function persistenceContract(name: string, create: () => Promise<Persiste
         });
       }));
 
+    it("keeps the app the thread was opened for, and none when it was not", () =>
+      withHarness(async (p) => {
+        const tienda = sampleConversation({ appId: "00000000-0000-4000-8000-0000000000d1" });
+        const loose = sampleConversation({ id: asConversationId(uuidFor("loose")) });
+        await p.withTenant(TENANT_A, async (r) => {
+          await r.conversations.create(tienda);
+          await r.conversations.create(loose);
+          expect(await r.conversations.get(CONV_1)).toEqual(tienda);
+          expect(await r.conversations.get(loose.id)).toEqual(loose);
+          expect(await r.conversations.get(loose.id)).not.toHaveProperty("appId");
+          const mine = sampleConversation({
+            id: asConversationId(uuidFor("mine")),
+            userId: "00000000-0000-4000-8000-0000000000a1",
+            appId: "00000000-0000-4000-8000-0000000000d1",
+          });
+          await r.conversations.create(mine);
+          const listed = await r.conversations.listByUser("00000000-0000-4000-8000-0000000000a1");
+          expect(listed.map((s) => s.conversation)).toEqual([mine]);
+        });
+      }));
+
     it("lists only the user's conversations, most recently active first, within the tenant", () =>
       withHarness(async (p) => {
         const ana = "00000000-0000-4000-8000-0000000000a1";
